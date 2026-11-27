@@ -481,7 +481,7 @@ test("escape: bytes utenfor et nummer er uendret, også escape-kodene", () => {
   lik(med.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), "\x1b[31mA: T\x1b[0m\n");
 });
 
-// Klassesjekk: verdien etter et navnefelt uten anførselstegn. Én test per tilstand.
+// Verdier i siterte felt og YAML etter et navnefelt.
 test("navneverdi: alle forbokstaver og æøå i siterte verdier og YAML maskeres", () => {
   const tekst = [`ident=${FNR}`, `UPDATE P SET FORNAVN = 'Łucja';`, `{"FORNAVN": "Żaneta"}`, `  mellomnavn: Lorà`, `  etternavn: Nordmann\u00a0`].join("\n");
   const ut = masker(tekst).stdout;
@@ -512,7 +512,6 @@ test("navn.txt: Ł, Š, Ž, Ő, gresk og kyrillisk følger store og små bokstav
   lik(ut, "‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› Šimonsen Иванов\n");
 });
 
-// D6 (Rune, 27.11.2026): verdier uten anførselstegn maskeres ikke.
 test("verdier uten anførselstegn står urørt, og token og anførselstegn etter dem beholdes", () => {
   const tekst = [
     `Person(fornavn=Ola, etternavn=Nordmann)`,
@@ -524,8 +523,11 @@ test("verdier uten anførselstegn står urørt, og token og anførselstegn etter
 });
 
 test("med store bokstaver i feltnavnet står formatstrenger og kode urørt, navn med punktum maskeres", () => {
-  const ut = masker(`${FNR}\nWHERE NAVN = '%s'\nconst val NAVN = "melosys-api"\nETTERNAVN = 'St.Clair'\n`).stdout;
+  const ut = masker(`${FNR}\nWHERE NAVN = '%s'\nWHERE NAVN = '?'\nETTERNAVN = ':etternavn'\nNAVN = "#{person.navn}"\nconst val NAVN = "melosys-api"\nETTERNAVN = 'St.Clair'\n`).stdout;
   har(ut, "WHERE NAVN = '%s'");
+  har(ut, "WHERE NAVN = '?'");
+  har(ut, "ETTERNAVN = ':etternavn'");
+  har(ut, `NAVN = "#{person.navn}"`);
   har(ut, `const val NAVN = "melosys-api"`);
   harIkke(ut, "St.Clair");
 });

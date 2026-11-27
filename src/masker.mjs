@@ -317,13 +317,14 @@ const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t
 const TYPER = new Set(["String", "Int", "Long", "Short", "Byte", "Boolean", "Double", "Float", "Char", "CharSequence", "Any", "Unit", "Number", "LocalDate", "LocalDateTime", "ZonedDateTime", "OffsetDateTime", "Instant", "BigDecimal", "UUID", "Navn"]);
 const erYamlKode = (verdi) =>
   /^(null|~|true|false)$/.test(verdi) || /[,(){}=<|[\]]|[;?]$/.test(verdi) || /^[a-z]/.test(verdi) || TYPER.has(verdi);
-// Med bare store bokstaver i feltnavnet (SQL, konstanter) er en verdi som begynner med
-// liten bokstav, siffer, $, % eller { kode eller en formatstreng, ikke et navn.
-const ER_KODE_ETTER_STORE = /^[a-z0-9$%{]/;
+// Med bare store bokstaver i feltnavnet (SQL, konstanter) er verdien et navn bare når
+// den begynner med A–Z eller en byte over 0x7f. Ellers er den kode, en plassholder
+// ('?', ':navn', '#{…}') eller en formatstreng ('%s').
+const ER_KODE_ETTER_STORE = /^[^A-Z\x80-\xff]/;
 
 const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
-// Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke (D6, Rune 27.11.2026).
+// Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke.
 function maskerNavnefelt(tekst) {
   return tekst
     .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
