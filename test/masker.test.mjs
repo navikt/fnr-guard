@@ -277,3 +277,29 @@ test("fargekoder (ANSI) mellom siffergruppene hindrer ikke maskering", () => {
   const ut = masker(farget).stdout;
   harIkke(ut.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[^0-9]/g, ""), f, "sifrene i utdata");
 });
+
+test("navn.txt maskeres også ved siden av «», ’, „“ og hardt mellomrom", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Kari\n");
+  const ut = masker("«Kari» Kari’s Kari x „Kari“ Karianne Kåri\n", { hjem }).stdout;
+  lik(ut, "«‹navn›» ‹navn›’s ‹navn› x „‹navn›“ Karianne Kåri\n");
+});
+
+test("navn.txt er uavhengig av store og små bokstaver også for æøå, og av NFC/NFD", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Ørjan Ås\n");
+  const ut = masker(`ØRJAN ås / ørjan Ås / ${"Ørjan Ås".normalize("NFD")} / Ørjan Ås / Ørjan Åsen\n`, { hjem }).stdout;
+  lik(ut, "‹navn› / ‹navn› / ‹navn› / ‹navn› / Ørjan Åsen\n");
+});
+
+test("navnefelt i JSON inne i JSON, i toString og med store bokstaver maskeres", () => {
+  const tekst = [
+    `{"payload":"{\\"ident\\":\\"${FNR}\\",\\"fornavn\\":\\"Ola\\"}"}`,
+    `Person(ident=${FNR2}, fornavn=Petter, etternavn=Nordmann)`,
+    `UPDATE PERSON SET FORNAVN = 'Lise' WHERE X = 1;`,
+    `kopi(fornavn=fornavn, etternavn=it.etternavn, mellomnavn=null)`,
+  ].join("\n");
+  const ut = masker(tekst).stdout;
+  for (const navn of ["Ola", "Petter", "Nordmann", "Lise"]) harIkke(ut, navn, `navnet ${navn}`);
+  har(ut, `kopi(fornavn=fornavn, etternavn=it.etternavn, mellomnavn=null)`);
+});

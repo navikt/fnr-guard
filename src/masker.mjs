@@ -233,30 +233,57 @@ function latHvelv(hjem) {
 // ---------- navn ----------
 
 const FELT = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
-const FOR = "(?<![A-Za-z0-9_\\x80-\\xff])";
-const ETTER = "(?![A-Za-z0-9_\\x80-\\xff])";
-// "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola'
-const SITERT = new RegExp(`${FOR}(["']?)(${FELT})\\1(\\s*[:=]\\s*)(["'])((?:(?!\\4)[^\\\\\\n]|\\\\.)+)\\4`, "g");
+const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
+// Feltnavnene uavhengig av store og små bokstaver (FORNAVN i SQL).
+// "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON)
+const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?!\4)(?:[^\\\n]|\\.))+)\4`, "gi");
 // .fornavn("Ola")
-const KALL = new RegExp(`${FOR}(${FELT})(\\(\\s*)(["'])((?:(?!\\3)[^\\\\\\n]|\\\\.)+)\\3(?=\\s*\\))`, "g");
+const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "gi");
 // <fornavn>Ola</fornavn>, også med navnerom
-const XML = new RegExp(`(<(?:[\\w.-]+:)?(${FELT})(?:\\s[^>]*)?>)([^<\\n]+)(</(?:[\\w.-]+:)?\\2>)`, "g");
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "gi");
 // YAML: fornavn: Ola  (ikke Kotlin-parametre som `fornavn: String,`)
-const YAML = new RegExp(`^([ \\t]*(?:-[ \\t]+)?(?:${FELT}):[ \\t]+)([^\\s"'#|>{\\[&*!][^\\n#]*?)([ \\t]*\\r?)$`, "gm");
+const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^\s"'#|>{\[&*!][^\n#]*?)([ \t]*\r?)$`, "gmi");
 const IKKE_NAVN = /^(null|~|true|false)$|[,(){}=<]/;
+// toString fra Kotlin: Person(fornavn=Ola, etternavn=Nordmann). Ikke kode som fornavn=it.fornavn.
+const LIK = new RegExp(String.raw`${FOR}(${FELT})=(?![=\s"'\\])([^,)\]}\n]+?)(?=\s*[,)\]}]|[ \t]*\r?$)`, "gmi");
+const IKKE_NAVN_LIK = /^(null|[a-z_$][\w.$]*)$|[(=<"']/;
 
 function maskerNavnefelt(tekst) {
   return tekst
     .replace(SITERT, (_, q, felt, mellom, s) => `${q}${felt}${q}${mellom}${s}${NAVN}${s}`)
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
     .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
-    .replace(YAML, (hele, start, verdi, slutt) => (IKKE_NAVN.test(verdi) ? hele : `${start}${NAVN}${slutt}`));
+    .replace(YAML, (hele, start, verdi, slutt) => (IKKE_NAVN.test(verdi) ? hele : `${start}${NAVN}${slutt}`))
+    .replace(LIK, (hele, felt, verdi) => (IKKE_NAVN_LIK.test(verdi) ? hele : `${felt}=${NAVN}`));
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const storForbokstav = (s) => s.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (_, f, l) => f + l.toUpperCase());
 
-/** Regex for strengene i navn.txt (én per linje, # er kommentar), eller null. */
+// Et navn i navn.txt står alene når nabotegnet ikke er en bokstav. I UTF-8 er
+// latinske bokstaver (U+00C0–U+024F) to byte med førstebyte C3–C9, og
+// kombinerende tegn (U+0300–U+036F) CC 80–CD AF. «, », ’ og hardt mellomrom er ikke bokstaver.
+const NAVN_FOR = String.raw`(?<![A-Za-z0-9_]|[\xc3-\xc9][\x80-\xbf]|\xcc[\x80-\xbf]|\xcd[\x80-\xaf])`;
+const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xc9\xcc]|\xcd[\x80-\xaf])`;
+const MELLOMROM = String.raw`(?:[ \t]|\xc2\xa0){1,3}`;
+
+/** Mønster for ett navn: hvert tegn i store eller små bokstaver, mellomrom som mellomrom eller hardt mellomrom. */
+function navnemonster(navn) {
+  let ut = "";
+  for (const del of navn.split(/(\s+)/u)) {
+    if (!del) continue;
+    if (/^\s+$/u.test(del)) {
+      ut += MELLOMROM;
+      continue;
+    }
+    for (const tegn of del) {
+      const former = [...new Set([tegn, tegn.toLowerCase(), tegn.toUpperCase()])].map((x) => escape(b(x)));
+      ut += former.length > 1 ? `(?:${former.join("|")})` : former[0];
+    }
+  }
+  return ut;
+}
+
+/** Regex for strengene i navn.txt (én per linje, # er kommentar), eller null. Både NFC- og NFD-form. */
 export function lesNavneliste(hjem = hjemmappe()) {
   let innhold;
   try {
@@ -265,16 +292,20 @@ export function lesNavneliste(hjem = hjemmappe()) {
     if (e.code === "ENOENT") return null;
     throw e;
   }
-  const varianter = new Set();
+  const monstre = new Map();
+  let lengste = 0;
   for (const rå of innhold.split(/\r?\n/)) {
     const navn = rå.trim();
     if (navn.length < 2 || navn.startsWith("#")) continue;
-    for (const v of [navn, navn.toLowerCase(), navn.toUpperCase(), storForbokstav(navn)]) varianter.add(b(v));
+    for (const form of new Set([navn.normalize("NFC"), navn.normalize("NFD")])) {
+      monstre.set(navnemonster(form), Buffer.byteLength(form));
+      lengste = Math.max(lengste, 3 * Buffer.byteLength(form));
+    }
   }
-  if (varianter.size === 0) return null;
-  const sortert = [...varianter].sort((x, y) => y.length - x.length);
-  const regex = new RegExp(`${FOR}(?:${sortert.map(escape).join("|")})${ETTER}`, "gi");
-  regex.lengste = sortert[0].length;
+  if (monstre.size === 0) return null;
+  const sortert = [...monstre].sort((x, y) => y[1] - x[1]).map(([m]) => m);
+  const regex = new RegExp(`${NAVN_FOR}(?:${sortert.join("|")})${NAVN_ETTER}`, "g");
+  regex.lengste = lengste;
   return regex;
 }
 
