@@ -248,7 +248,6 @@ test("over grensen maskeres resten linje for linje, med en advarsel", async () =
   assert.equal(advarsler.length, 1);
 });
 
-// ---------- fix-runde 1 ----------
 
 async function strom(deler, { hjem = nyHjem(), linje = true } = {}) {
   const ut = [];
@@ -329,4 +328,28 @@ test("to numre som deler et token fra to samtidige prosesser, får hvert sitt to
   const til = join(hjem, "ut.txt");
   assert.equal(oppslag(`${a} ${b}`, ["--til", til], hjem).status, 0);
   lik(readFileSync(til, "utf8"), `${FNR} ${FNR2}`);
+});
+
+test("--linje: en lang linje med minifisert JSON maskeres helt, i lineær tid", { timeout: 20_000 }, async () => {
+  const linje = '{"a":1,"b":22},'.repeat(Math.ceil((17 * MB) / 15)) + "\n";
+  const deler = [];
+  for (let i = 0; i < linje.length; i += 64 * 1024) deler.push(linje.slice(i, i + 64 * 1024));
+  const start = Date.now();
+  const ut = await strom(deler);
+  assert.ok(Date.now() - start < 10_000, `brukte ${Date.now() - start} ms`);
+  assert.ok(ut === linje, "utdata er ulik inndata");
+});
+
+test("--linje: et nummer delt av 64 byte skilletegn og fargekoder over en bit-grense maskeres", async () => {
+  const f = FNR;
+  const ut = await strom(["x".repeat(MB + 10) + " " + f.slice(0, 4) + "-" + "\x1b[m".repeat(21), f.slice(4) + "\n"]);
+  harIkke(ut.replace(/[^0-9]/g, ""), f, "sifrene i utdata");
+});
+
+test("--linje: en linje over grensen gir feil, ikke rå utdata", async () => {
+  const ut = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  const deler = ["a".repeat(300) + FNR + "a".repeat(300), "b".repeat(600), "c\n"].map((d) => Buffer.from(d));
+  await assert.rejects(maskerStrom(Readable.from(deler), mottak, { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} }));
+  harIkke(Buffer.concat(ut).toString("latin1"), FNR, "utdata");
 });

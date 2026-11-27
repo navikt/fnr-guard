@@ -23,8 +23,6 @@ import { basename, dirname, join, resolve } from "node:path";
 import { blokkertType, masker as stjerner } from "./kjerne.mjs";
 
 export const MAKS_BYTE = 50 * 1024 * 1024;
-const MAKS_LINJE = 1024 * 1024;
-const MAKS_LINJE_UTEN_KUTT = 16 * MAKS_LINJE;
 const MAKS_SKILLETEGN = 6;
 
 export const hjemmappe = (env = process.env) => env.FNR_GUARD_HJEM || join(homedir(), ".config", "fnr-guard");
@@ -86,20 +84,6 @@ export function finnNumre(tekst) {
     }
   }
   return funn;
-}
-
-/**
- * Siste sted en lang linje kan deles uten å dele et mulig nummer eller et navn
- * fra navn.txt, eller 0 hvis det ikke finnes.
- */
-function trygtKutt(tekst, navneliste) {
-  const spenn = [];
-  for (const kjede of kjeder(tekst)) spenn.push([kjede[0].start, kjede.at(-1).slutt + MAKS_MELLOM_MED_ANSI]);
-  if (navneliste) for (const m of tekst.matchAll(navneliste)) spenn.push([m.index, m.index + m[0].length]);
-  let kutt = tekst.length - (navneliste?.lengste ?? 0);
-  spenn.sort((x, y) => y[0] - x[0]);
-  for (const [start, slutt] of spenn) if (start < kutt && kutt < slutt) kutt = start;
-  return Math.max(kutt, 0);
 }
 
 // ---------- hvelvet ----------
@@ -307,20 +291,16 @@ export function lesNavneliste(hjem = hjemmappe()) {
     throw e;
   }
   const monstre = new Map();
-  let lengste = 0;
   for (const rå of innhold.split(/\r?\n/)) {
     const navn = rå.trim();
     if (navn.length < 2 || navn.startsWith("#")) continue;
     for (const form of new Set([navn.normalize("NFC"), navn.normalize("NFD")])) {
       monstre.set(navnemonster(form), Buffer.byteLength(form));
-      lengste = Math.max(lengste, 3 * Buffer.byteLength(form));
     }
   }
   if (monstre.size === 0) return null;
   const sortert = [...monstre].sort((x, y) => y[1] - x[1]).map(([m]) => m);
-  const regex = new RegExp(`${NAVN_FOR}(?:${sortert.join("|")})${NAVN_ETTER}`, "g");
-  regex.lengste = lengste;
-  return regex;
+  return new RegExp(`${NAVN_FOR}(?:${sortert.join("|")})${NAVN_ETTER}`, "g");
 }
 
 // ---------- maskering ----------
@@ -344,31 +324,34 @@ export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null 
   return ut;
 }
 
-/** Linje for linje: hver ferdige linje skrives med en gang. */
-function linjeMaskerer(skriv, hvelv, navneliste) {
-  let rest = "";
+/**
+ * Linje for linje: hver ferdige linje skrives med en gang. En linje deles
+ * aldri, så et nummer eller navn kan ikke havne på hver sin side av et kutt.
+ * En linje over `maksLinje` byte gir feil.
+ */
+function linjeMaskerer(skriv, hvelv, navneliste, maksLinje) {
+  let deler = [];
+  let lengde = 0;
   const masker = (tekst) => skriv(maskerTekst(tekst, hvelv, { navnefelt: false, navneliste }));
   return {
     legg(tekst) {
-      rest += tekst;
-      const slutt = rest.lastIndexOf("\n");
+      const slutt = tekst.lastIndexOf("\n");
       if (slutt >= 0) {
-        masker(rest.slice(0, slutt + 1));
-        rest = rest.slice(slutt + 1);
+        deler.push(tekst.slice(0, slutt + 1));
+        masker(deler.join(""));
+        deler = [tekst.slice(slutt + 1)];
+        lengde = deler[0].length;
+      } else {
+        deler.push(tekst);
+        lengde += tekst.length;
       }
-      if (rest.length > MAKS_LINJE) {
-        const kutt = trygtKutt(rest, navneliste);
-        if (kutt > 0) {
-          masker(rest.slice(0, kutt));
-          rest = rest.slice(kutt);
-        } else if (rest.length > MAKS_LINJE_UTEN_KUTT) {
-          throw new Error(`en linje over ${MAKS_LINJE_UTEN_KUTT / 1024 / 1024} MB uten et sted den kan deles`);
-        }
-      }
+      if (lengde > maksLinje) throw new Error(`en linje er over ${Math.round(maksLinje / 1024 / 1024)} MB`);
     },
     ferdig() {
+      const rest = deler.join("");
       if (rest) masker(rest);
-      rest = "";
+      deler = [];
+      lengde = 0;
     },
   };
 }
@@ -378,13 +361,13 @@ function linjeMaskerer(skriv, hvelv, navneliste) {
  * skrives, så navnefeltene kan maskeres. Over grensen går resten linje for
  * linje uten navnefeltene, med en advarsel.
  */
-export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, maks = MAKS_BYTE, advar = () => {} } = {}) {
+export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, maks = MAKS_BYTE, maksLinje = MAKS_BYTE, advar = () => {} } = {}) {
   const hvelv = latHvelv(hjem);
   const navneliste = lesNavneliste(hjem);
   const skriv = (tekst) => {
     if (tekst) ut.write(Buffer.from(tekst, "latin1"));
   };
-  let linjer = linje ? linjeMaskerer(skriv, hvelv, navneliste) : null;
+  let linjer = linje ? linjeMaskerer(skriv, hvelv, navneliste, maksLinje) : null;
   const buffer = [];
   let lest = 0;
   for await (const del of inn) {
@@ -397,7 +380,7 @@ export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, 
     lest += bit.length;
     if (lest > maks) {
       advar(`over ${Math.round(maks / 1024 / 1024)} MB: resten maskeres linje for linje, uten navnefeltene`);
-      linjer = linjeMaskerer(skriv, hvelv, navneliste);
+      linjer = linjeMaskerer(skriv, hvelv, navneliste, maksLinje);
       linjer.legg(Buffer.concat(buffer).toString("latin1"));
       buffer.length = 0;
     }
