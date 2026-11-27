@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -175,8 +175,8 @@ test("kollisjon på 6 hex-tegn gir det nye nummeret et lengre token", () => {
   const prefiks = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR).digest("hex").slice(0, 8);
   writeFileSync(join(hjem, "hvelv.tsv"), `tok\tk${prefiks.slice(0, 6)}\t${FNR2}\n`, { mode: 0o600 });
   lik(masker(FNR, { hjem }).stdout, `‹fnr:k${prefiks}›`);
-  const egen = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR2).digest("hex").slice(0, 6);
-  lik(masker(FNR2, { hjem }).stdout, `‹fnr:k${egen}›`);
+  // FNR2 står med et token fra en tidligere nøkkel og beholder det.
+  lik(masker(FNR2, { hjem }).stdout, `‹fnr:k${prefiks.slice(0, 6)}›`);
 });
 
 test("importer gir N-ID-token og skriver bare antall", () => {
@@ -352,4 +352,30 @@ test("--linje: en linje over grensen gir feil, ikke rå utdata", async () => {
   const deler = ["a".repeat(300) + FNR + "a".repeat(300), "b".repeat(600), "c\n"].map((d) => Buffer.from(d));
   await assert.rejects(maskerStrom(Readable.from(deler), mottak, { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} }));
   harIkke(Buffer.concat(ut).toString("latin1"), FNR, "utdata");
+});
+
+const utenEscape = (s) => s.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]/g, "");
+
+test("escape-koder med sifre, tput, kolon-farger og OSC-lenker mellom siffergruppene hindrer ikke maskering", () => {
+  const f = FNR;
+  const former = [
+    `${f.slice(0, 2)}\x1b[01;31m\x1b[K${f.slice(2, 6)}\x1b[m\x1b[K${f.slice(6)}`,
+    `${f.slice(0, 6)}\x1b[01;31m\x1b[K${f.slice(6)}\x1b[m\x1b[K`,
+    `${f.slice(0, 6)}\x1b[0m${f.slice(6)}`,
+    `${f.slice(0, 6)}\x1b(B\x1b[m${f.slice(6)}`,
+    `${f.slice(0, 6)}\x1b[38:5:196m${f.slice(6)}`,
+    `\x1b]8;;https://x.y/1\x07${f.slice(0, 6)}\x1b]8;;\x07 ${f.slice(6)}`,
+  ];
+  for (const form of former) {
+    const ut = masker(`a ${form} b\n`).stdout;
+    harIkke(utenEscape(ut).replace(/[^0-9]/g, ""), f, "sifrene i utdata");
+    assert.match(ut, TOKEN);
+  }
+});
+
+test("samme nummer får samme token etter at nøkkelen er laget på nytt", () => {
+  const hjem = nyHjem();
+  const før = masker(FNR, { hjem }).stdout;
+  rmSync(join(hjem, "nokkel"));
+  lik(masker(FNR, { hjem }).stdout, før);
 });

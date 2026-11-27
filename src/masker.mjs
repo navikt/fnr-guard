@@ -35,16 +35,9 @@ const NAVN = b("‹navn›");
 
 const SIFFERGRUPPE = /[0-9]+/g;
 const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
-// Fargekoder (`grep --color=always`) har bokstaver, men regnes ikke med i mellomrommet.
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const MAKS_MELLOM_MED_ANSI = 64;
-
-function henger(mellom) {
-  if (mellom.length <= MAKS_SKILLETEGN && BARE_SKILLETEGN.test(mellom)) return true;
-  if (!mellom.includes("\x1b")) return false;
-  const uten = mellom.replace(ANSI, "");
-  return uten.length <= MAKS_SKILLETEGN && (uten === "" || BARE_SKILLETEGN.test(uten));
-}
+// Terminal-escape-koder (farger fra `grep --color=always`, `tput`, OSC-lenker)
+// fjernes før maskering, så en kode midt i et nummer ikke skjuler det.
+const ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[78=>@-Z\\^_]/g;
 
 /** Siffergruppene i teksten, samlet i kjeder der hver gruppe kan høre til samme nummer. */
 function* kjeder(tekst) {
@@ -54,7 +47,7 @@ function* kjeder(tekst) {
     const forrige = kjede.at(-1);
     if (forrige) {
       const lengde = gruppe.start - forrige.slutt;
-      if (lengde > MAKS_MELLOM_MED_ANSI || !henger(tekst.slice(forrige.slutt, gruppe.start))) {
+      if (lengde > MAKS_SKILLETEGN || !BARE_SKILLETEGN.test(tekst.slice(forrige.slutt, gruppe.start))) {
         yield kjede;
         kjede = [];
       }
@@ -130,12 +123,14 @@ export function aapneHvelv(hjem = hjemmappe()) {
   const nokkel = hentNokkel(hjem);
   const nidPerPrefiks = new Map(); // prefikslengde → Map(prefiks → N-ID)
   const tilNummer = new Map(); // token-id → nummer, null når to numre har samme id
+  const kIder = new Map(); // nummer → k-id-ene det er registrert med
   const advarsler = [];
 
   const husk = (id, nummer) => {
     const har = tilNummer.get(id);
     if (har === undefined) tilNummer.set(id, nummer);
     else if (har !== nummer) tilNummer.set(id, null);
+    if (id.startsWith("k")) kIder.set(nummer, [...(kIder.get(nummer) ?? []), id]);
   };
   const huskNid = (prefiks, id) => {
     if (!nidPerPrefiks.has(prefiks.length)) nidPerPrefiks.set(prefiks.length, new Map());
@@ -188,6 +183,9 @@ export function aapneHvelv(hjem = hjemmappe()) {
         registrer(nid, nummer);
         return nid;
       }
+      // Et token nummeret allerede har, gjelder også etter at nøkkelen er laget på nytt.
+      const kjent = kIder.get(nummer)?.find((id) => tilNummer.get(id) === nummer);
+      if (kjent) return kjent;
       const hmac = createHmac("sha256", nokkel).update(nummer).digest("hex");
       // 6 hex-tegn er nok til at to numre sjelden kolliderer. Er prefikset tatt
       // av et annet nummer, eller av to (samtidige prosesser), brukes et lengre.
@@ -306,7 +304,8 @@ export function lesNavneliste(hjem = hjemmappe()) {
 // ---------- maskering ----------
 
 /** Masker en tekst i byte-form. Navnefeltene tas bare med `navnefelt` og når teksten har et nummer. */
-export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null } = {}) {
+export function maskerTekst(rå, hvelv, { navnefelt = true, navneliste = null } = {}) {
+  const tekst = rå.includes("\x1b") ? rå.replace(ESCAPE, "") : rå;
   const funn = finnNumre(tekst);
   let ut = tekst;
   if (funn.length > 0) {
