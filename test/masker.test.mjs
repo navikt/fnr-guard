@@ -144,7 +144,7 @@ test("et token alene slår ikke på navnefeltene: tekst om token står urørt", 
   lik(masker(tekst).stdout, tekst);
 });
 
-test("--navnefelt maskerer navnefeltene uten nummer, så utskrift fra --linje kan maskeres på nytt", () => {
+test("--navnefelt maskerer navnefeltene uten nummer", () => {
   const hjem = nyHjem();
   const rå = `{"fnr": "${FNR}", "fornavn": "Ola"}\n`;
   const linje = masker(rå, { hjem, args: ["--linje"] }).stdout;
@@ -153,6 +153,15 @@ test("--navnefelt maskerer navnefeltene uten nummer, så utskrift fra --linje ka
   assert.equal(r.status, 0, "exit");
   lik(r.stdout, masker(rå, { hjem }).stdout);
   lik(masker(`{"etternavn": "Berg"}`, { hjem, args: ["--navnefelt"] }).stdout, `{"etternavn": "‹navn›"}`);
+});
+
+test("--linje og --navnefelt sammen, eller et ekstra argument, gir exit 2 uten utdata", () => {
+  for (const args of [["--linje", "--navnefelt"], ["--navnefelt", "--linje"], ["--linje", "x"], ["--navnefelt", "--navnefelt"]]) {
+    const r = masker(`{"fornavn": "Ola"} ${FNR}\n`, { args });
+    assert.equal(r.status, 2, args.join(" "));
+    lik(r.stdout, "");
+    harIkke(r.stderr, FNR, "stderr");
+  }
 });
 
 test("binære data og UTF-8 går byte for byte uendret gjennom", () => {

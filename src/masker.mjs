@@ -564,7 +564,7 @@ Bruk:
   fnr-guard masker importer [--fra <fil>]     les N-ID-er inn i hvelvet (standard: $TMPDIR/opencode/fnr-navn.json)
 
 --linje masker linje for linje uten navnefeltene (for kommandoer i bakgrunnen).
---navnefelt masker navnefeltene også uten nummer (for utskrift fra --linje som leses).
+--navnefelt masker navnefeltene også uten nummer (for å se om en fil har et navn). Bare ett av dem.
 En linje deles aldri. En linje over 50 MB gir feil (exit 2).
 Hvelvet, nøkkelen og navn.txt ligger i ~/.config/fnr-guard (FNR_GUARD_HJEM overstyrer).
 Exit-kode: 0 = ok, 1 = ukjente token ved oppslag, 2 = feil.`;
@@ -614,6 +614,10 @@ export async function kjorMasker(args, { inn = process.stdin, ut = process.stdou
     }
     if (under !== undefined && under !== "--linje" && under !== "--navnefelt") {
       melding(`ukjent valg «${under}»\n\n${HJELP_MASKER}`);
+      return 2;
+    }
+    if (rest.length > 0) {
+      melding(`masker tar bare ett valg, fikk også «${rest.join(" ")}»\n\n${HJELP_MASKER}`);
       return 2;
     }
     await maskerStrom(inn, ut, { hjem, linje: under === "--linje", navnefelt: under === "--navnefelt" ? "alltid" : true, advar: melding });
