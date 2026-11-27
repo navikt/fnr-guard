@@ -1,0 +1,248 @@
+// Gyldige numre lages mens testen kjører. Feilmeldingene skjuler sifrene, så en
+// rød test skriver aldri et nummer ut.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable, Writable } from "node:stream";
+import { BIN, DNR, FNR, HNR, lagNummer } from "./hjelpere.mjs";
+import { finnIRad } from "../src/kjerne.mjs";
+import { finnNumre, maskerStrom } from "../src/masker.mjs";
+
+const TNR = lagNummer("158385");
+const FNR2 = lagNummer("010190");
+const skjul = (s) => String(s).replace(/[0-9]/g, "d");
+const TOKEN = /‹fnr:k[0-9a-f]{6}›/;
+
+function lik(faktisk, forventet) {
+  if (faktisk !== forventet) assert.fail(`ulik (sifre skjult)\nfaktisk:   ${skjul(faktisk)}\nforventet: ${skjul(forventet)}`);
+}
+function har(tekst, del, hva = "teksten") {
+  if (!tekst.includes(del)) assert.fail(`${hva} mangler forventet del (sifre skjult): ${skjul(tekst).slice(0, 400)}`);
+}
+function harIkke(tekst, del, hva = "teksten") {
+  if (tekst.includes(del)) assert.fail(`${hva} inneholder et nummer eller navn som skulle vært maskert: ${skjul(tekst).slice(0, 400)}`);
+}
+
+const nyHjem = () => mkdtempSync(join(tmpdir(), "fnr-guard-hjem-"));
+
+function masker(input, { hjem = nyHjem(), args = [] } = {}) {
+  const r = spawnSync(process.execPath, [BIN, "masker", ...args], { input, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+  return { ...r, hjem };
+}
+
+test("fødsels- og D-numre blir token, H- og T-numre vises", () => {
+  const r = masker(`a ${FNR} b ${DNR} c ${HNR} d ${TNR}\n`);
+  assert.equal(r.status, 0, skjul(r.stderr));
+  harIkke(r.stdout, FNR);
+  harIkke(r.stdout, DNR);
+  har(r.stdout, HNR);
+  har(r.stdout, TNR);
+  assert.equal(r.stdout.match(/‹fnr:k[0-9a-f]{6}›/g)?.length, 2);
+});
+
+test("samme nummer gir samme token i neste kjøring, ulike numre ulike token", () => {
+  const hjem = nyHjem();
+  const a = masker(`${FNR} ${FNR2}`, { hjem }).stdout;
+  const b = masker(`x ${FNR}`, { hjem }).stdout;
+  const [t1, t2] = a.split(" ");
+  assert.match(t1, TOKEN);
+  assert.notEqual(t1, t2);
+  lik(b, `x ${t1}`);
+});
+
+test("en annen nøkkel gir et annet token", () => {
+  assert.notEqual(masker(FNR).stdout, masker(FNR).stdout);
+});
+
+test("opptil 6 skilletegn mellom siffergruppene, også i skrivemåter som ddddd-ddd....ddd", () => {
+  const f = FNR;
+  const former = [
+    `${f.slice(0, 6)} ${f.slice(6)}`,
+    `${f.slice(0, 6)}-${f.slice(6)}`,
+    `${f.slice(0, 2)}.${f.slice(2, 4)}.${f.slice(4, 6)} ${f.slice(6)}`,
+    `${f.slice(0, 5)}-${f.slice(5, 8)}....${f.slice(8)}`,
+    `${f.slice(0, 6)}\t\t${f.slice(6)}`,
+    `${f.slice(0, 6)}______${f.slice(6)}`,
+    `id${f}x`,
+  ];
+  for (const form of former) {
+    const ut = masker(`<${form}>`).stdout;
+    harIkke(ut, f.slice(6), "maskert form");
+    assert.match(ut, /^<?.*‹fnr:k[0-9a-f]{6}›/, skjul(ut));
+  }
+});
+
+test("7 skilletegn, linjeskift, 12 siffer og feil kontrollsiffer er ikke treff", () => {
+  const f = FNR;
+  const feilSjekk = f.slice(0, 10) + ((Number(f[10]) + 1) % 10);
+  for (const tekst of [`${f.slice(0, 6)}-------${f.slice(6)}`, `${f.slice(0, 6)}\n${f.slice(6)}`, `1${f}`, `${f}0`, feilSjekk]) {
+    lik(masker(tekst).stdout, tekst);
+  }
+});
+
+test("hvert treff kjernen blokkerer, maskeres også", () => {
+  const rad = `${FNR} og ${DNR.slice(0, 6)}.${DNR.slice(6)} og ${FNR2.slice(0, 6)}-${FNR2.slice(6)}`;
+  const kjerne = finnIRad(rad).map((x) => x.nummer).sort();
+  const her = finnNumre(rad).map((x) => x.nummer).sort();
+  assert.ok(kjerne.length === 3 && JSON.stringify(kjerne) === JSON.stringify(her), "ulike treff");
+});
+
+test("maskert tekst maskeres likt en gang til", () => {
+  const hjem = nyHjem();
+  const en = masker(`{"fnr": "${FNR}", "fornavn": "Ola"}`, { hjem }).stdout;
+  lik(masker(en, { hjem }).stdout, en);
+});
+
+test("navnefeltene blir ‹navn› når teksten har et nummer", () => {
+  const tekst = [
+    `{"ident": "${FNR}", "fornavn": "Ola", "mellomnavn": null, "etternavn": "Nord\\"mann",`,
+    ` "forkortetNavn": "Nordmann Ola", 'navn': 'Kari', "adressenavn": "Storgata", "brukernavn": "z123"}`,
+    `Person(fornavn = "Jens", etternavn = "")`,
+    `builder.fornavn("Lise").etternavn( "Hansen" )`,
+    `<ns2:etternavn>Berg</ns2:etternavn><navn type="x">Pål</navn>`,
+    `  fornavn: Anne Marie`,
+    `  etternavn: String,`,
+  ].join("\n");
+  const ut = masker(tekst).stdout;
+  for (const navn of ["Ola", "Nord", "Nordmann Ola", "Kari", "Storgata", "Jens", "Lise", "Hansen", "Berg", "Pål", "Anne Marie"]) harIkke(ut, navn, `navnet ${navn}`);
+  har(ut, `"mellomnavn": null`);
+  har(ut, `"brukernavn": "z123"`);
+  har(ut, `etternavn = ""`);
+  har(ut, `etternavn: String,`);
+  har(ut, `"fornavn": "‹navn›"`);
+  har(ut, `<ns2:etternavn>‹navn›</ns2:etternavn>`);
+});
+
+test("navnefeltene står urørt når teksten ikke har et nummer", () => {
+  const tekst = `{"fornavn": "Ola", "etternavn": "Nordmann", "id": "${HNR}"}`;
+  lik(masker(tekst).stdout, tekst);
+});
+
+test("navn.txt maskeres alltid, uten nummer, uansett store og små bokstaver, bare hele ord", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "# kommentar\nØrjan Ås\nTRIVIELL\nx\n");
+  const ut = masker("hei ørjan ås og ØRJAN ÅS og Ørjan Ås, triviell og Trivielle og xylofon\n", { hjem }).stdout;
+  lik(ut, "hei ‹navn› og ‹navn› og ‹navn›, ‹navn› og Trivielle og xylofon\n");
+});
+
+test("--linje masker numre og navn.txt linje for linje, uten navnefeltene", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Kari\n");
+  const ut = masker(`{"fnr": "${FNR}", "fornavn": "Ola"}\nKari\n`, { hjem, args: ["--linje"] }).stdout;
+  harIkke(ut, FNR);
+  har(ut, `"fornavn": "Ola"`);
+  harIkke(ut, "Kari");
+});
+
+test("binære data og UTF-8 går byte for byte uendret gjennom", () => {
+  const alle = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  const input = Buffer.concat([alle, Buffer.from(" æøå ‹x› \r\n"), alle]);
+  const r = spawnSync(process.execPath, [BIN, "masker"], { input, env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+  assert.equal(r.status, 0);
+  assert.ok(Buffer.compare(r.stdout, input) === 0, "utdata er ulik inndata");
+});
+
+test("en tekst uten treff rører ikke hvelvet", () => {
+  const hjem = join(nyHjem(), "ikke-laget");
+  const r = masker("ingen numre her\n", { hjem });
+  assert.equal(r.status, 0);
+  assert.throws(() => statSync(hjem));
+});
+
+test("nøkkel og hvelv har mode 600, mappa 700", () => {
+  const { hjem } = masker(FNR);
+  assert.equal(statSync(hjem).mode & 0o777, 0o700);
+  for (const f of ["nokkel", "hvelv.tsv"]) assert.equal(statSync(join(hjem, f)).mode & 0o777, 0o600, f);
+});
+
+test("feil stenger: ingen utdata, og feilmeldingen har ikke nummeret", () => {
+  const fil = join(nyHjem(), "fil");
+  writeFileSync(fil, "");
+  const r = masker(`${FNR}\n`, { hjem: fil });
+  assert.equal(r.status, 2);
+  lik(r.stdout, "");
+  harIkke(r.stderr, FNR, "stderr");
+});
+
+test("kollisjon på 6 hex-tegn gir det nye nummeret et lengre token", () => {
+  const hjem = nyHjem();
+  const nokkel = "ab".repeat(32);
+  writeFileSync(join(hjem, "nokkel"), nokkel + "\n", { mode: 0o600 });
+  const prefiks = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR).digest("hex").slice(0, 8);
+  writeFileSync(join(hjem, "hvelv.tsv"), `tok\tk${prefiks.slice(0, 6)}\t${FNR2}\n`, { mode: 0o600 });
+  lik(masker(FNR, { hjem }).stdout, `‹fnr:k${prefiks}›`);
+  lik(masker(FNR2, { hjem }).stdout, `‹fnr:k${prefiks.slice(0, 6)}›`);
+});
+
+test("importer gir N-ID-token og skriver bare antall", () => {
+  const hjem = nyHjem();
+  const hash = createHash("sha256").update(FNR).digest("hex").slice(0, 10);
+  const fra = join(hjem, "navn.json");
+  writeFileSync(fra, JSON.stringify({ [hash]: "N27", ugyldig: "N3", abcdef0123: "ikke-N" }));
+  const r = spawnSync(process.execPath, [BIN, "masker", "importer", "--fra", fra], { encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+  assert.equal(r.status, 0, skjul(r.stderr));
+  lik(r.stdout, "importerte 1 nye N-ID-er, 0 fantes fra før, 0 i konflikt, 2 hoppet over\n");
+  lik(masker(`${FNR} ${FNR2}`, { hjem }).stdout.split(" ")[0], "‹fnr:N27›");
+});
+
+test("importer av ugyldig JSON siterer ikke innholdet", () => {
+  const hjem = nyHjem();
+  const fra = join(hjem, "x.json");
+  writeFileSync(fra, `{"a": ${FNR.slice(0, 5)}-${FNR.slice(5, 8)}....${FNR.slice(8)} oops`);
+  const r = spawnSync(process.execPath, [BIN, "masker", "importer", "--fra", fra], { encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+  assert.equal(r.status, 2);
+  harIkke(r.stderr.replace(/[^0-9]/g, ""), FNR, "stderr");
+});
+
+function oppslag(input, args, hjem) {
+  return spawnSync(process.execPath, [BIN, "masker", "oppslag", ...args], { input, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+}
+
+test("oppslag bytter token tilbake og skriver bare til fila, med mode 600", () => {
+  const hjem = nyHjem();
+  const maskert = masker(`${FNR}==>${FNR2}\n`, { hjem }).stdout;
+  const til = join(hjem, "uttrykk.txt");
+  writeFileSync(til, "gammelt", { mode: 0o644 });
+  const r = oppslag(maskert, ["--til", til], hjem);
+  assert.equal(r.status, 0, skjul(r.stderr));
+  lik(r.stdout, "");
+  harIkke(r.stderr, FNR, "stderr");
+  lik(readFileSync(til, "utf8"), `${FNR}==>${FNR2}\n`);
+  assert.equal(statSync(til).mode & 0o777, 0o600);
+});
+
+test("oppslag med ukjent token gir exit 1 og lar tokenet stå", () => {
+  const hjem = nyHjem();
+  const til = join(hjem, "ut.txt");
+  const r = oppslag("‹fnr:kabcdef› ‹fnr:N99›", ["--til", til], hjem);
+  assert.equal(r.status, 1);
+  lik(readFileSync(til, "utf8"), "‹fnr:kabcdef› ‹fnr:N99›");
+});
+
+test("oppslag nekter å skrive til stdout", () => {
+  const hjem = nyHjem();
+  const maskert = masker(FNR, { hjem }).stdout;
+  for (const args of [[], ["--til"], ["--til", "-"], ["--til", "/dev/stdout"], ["--til", "/dev/fd/1"], ["--til", "/dev/../dev/stderr"]]) {
+    const r = oppslag(maskert, args, hjem);
+    assert.equal(r.status, 2, args.join(" "));
+    lik(r.stdout, "");
+    harIkke(r.stderr, FNR, "stderr");
+  }
+});
+
+test("over grensen maskeres resten linje for linje, med en advarsel", async () => {
+  const hjem = nyHjem();
+  const deler = [`"fornavn": "Ola" ${FNR}\n`, "x".repeat(50) + "\n", `${FNR.slice(0, 6)} `, `${FNR.slice(6)}\n`];
+  const ut = [];
+  const advarsler = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  await maskerStrom(Readable.from(deler.map((d) => Buffer.from(d))), mottak, { hjem, maks: 40, advar: (a) => advarsler.push(a) });
+  const tekst = Buffer.concat(ut).toString("utf8");
+  harIkke(tekst, FNR.slice(6));
+  har(tekst, `"fornavn": "Ola"`);
+  assert.equal(advarsler.length, 1);
+});

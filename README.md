@@ -122,12 +122,36 @@ Se [docs/unntak.md](docs/unntak.md).
 | `fnr-guard install [--force]` | Installerer hooken i alle roots |
 | `fnr-guard uninstall` | Fjerner hooken |
 | `fnr-guard status` | Viser om config er gyldig og hooken er aktiv |
+| `fnr-guard masker [--linje]` | Masker fødselsnumre, D-numre og navn fra stdin til stdout (se under) |
+| `fnr-guard masker oppslag --til <fil>` | Bytter token tilbake til numrene og skriver dem til en fil med mode 600 |
+| `fnr-guard masker importer [--fra <fil>]` | Leser N-ID-er inn i hvelvet og skriver bare antall |
 
 Exit-kode 0 betyr ingen funn, 1 betyr funn (eller at config nettopp ble laget), og 2 betyr feil.
 
 ## Slik virker det
 
 fnr-guard finner 11 siffer på rad, også med mellomrom, bindestrek eller punktum mellom de seks første og de fem siste. Den validerer numrene med en kopi av [@navikt/fnrvalidator](https://github.com/navikt/fnrvalidator) (`src/fnrvalidator.mjs`). Filnavn skannes også. PDF-er skannes når `pdftotext` er installert (`brew install poppler`).
+
+## Maskering for AI-agenter
+
+`fnr-guard masker` holder fødselsnumre og navn ute av det en AI-agent (Claude Code, opencode) leser. Den er laget for å stå bak en hook som sender filer og kommandoutskrift gjennom den.
+
+```sh
+git show HEAD:testdata.json | fnr-guard masker
+```
+
+- **Numre.** Gyldige fødsels- og D-numre blir et token. Et nummer med N-ID blir `‹fnr:N27›`, de andre `‹fnr:k` + 6 hex-tegn av HMAC-SHA256 med en lokal nøkkel + `›`. Samme nummer gir samme token hver gang, og uten nøkkelen kan ingen regne seg tilbake til nummeret. H- og T-numre vises. Kontrollsifrene sjekkes, så SHA-er og tidsstempler med 11 siffer står urørt.
+- **Skrivemåter.** Nummeret kan være delt i siffergrupper med opptil 6 skilletegn mellom hver gruppe (`ddddd-ddd....ddd`). Et skilletegn er alt annet enn en ASCII-bokstav, et siffer eller et linjeskift.
+- **Navn.** Har teksten minst ett maskert nummer, blir verdiene i PDL-feltene `fornavn`, `mellomnavn`, `etternavn`, `forkortetNavn`, `navn` og `adressenavn` til `‹navn›` (JSON, Kotlin, kall som `.fornavn("…")`, XML og YAML). Strengene i `~/.config/fnr-guard/navn.txt` (én per linje, `#` er kommentar) maskeres alltid, som hele ord og uavhengig av store og små bokstaver.
+- **Hele teksten først.** Maskeren leser alt før den skriver, opptil 50 MB, fordi navnefeltene trenger hele teksten. Over grensen maskeres resten linje for linje uten navnefeltene. `--linje` gjør det fra starten, for kommandoer som kjører i bakgrunnen.
+- **Bytes inn, bytes ut.** Binære data og UTF-8 går uendret gjennom.
+- **Feil stenger.** Ved en feil skriver maskeren ingenting til stdout og avslutter med exit-kode 2.
+
+`fnr-guard masker oppslag --til <fil>` bytter token tilbake til de ekte numrene, for skript som trenger dem (for eksempel uttrykksfila til `git filter-repo`). Den skriver bare til fila, med mode 600, og nekter stdout og `/dev/`. Ukjente token blir stående og gir exit-kode 1.
+
+`fnr-guard masker importer` leser N-ID-er fra et JSON-objekt der nøklene er de første hex-tegnene av SHA-256 av nummeret (`{"<sha256-prefiks>": "N27"}`). Standard er `$TMPDIR/opencode/fnr-navn.json`. Kommandoen skriver bare antall.
+
+Nøkkelen (`nokkel`), hvelvet (`hvelv.tsv`) og `navn.txt` ligger i `~/.config/fnr-guard/` (mappe 700, filer 600). `FNR_GUARD_HJEM` overstyrer mappa. Hvelvet holder N-ID-ene og hvert nummer maskeren har gitt et token, så `oppslag` kan finne dem igjen. En AI-agent skal ikke få lese mappa.
 
 ## Utvikling
 
