@@ -35,9 +35,9 @@ const NAVN = b("‹navn›");
 
 const SIFFERGRUPPE = /[0-9]+/g;
 const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
-// Terminal-escape-koder (farger fra `grep --color=always`, `tput`, OSC-lenker)
-// fjernes før maskering, så en kode midt i et nummer ikke skjuler det.
-const ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[78=>@-Z\\^_]/g;
+// Terminal-escape-koder (farger fra `grep --color=always` og `git diff --color-words`,
+// `tput`, OSC-lenker). En OSC krysser aldri et linjeskift.
+const ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[78=>@-Z\\^_]/g;
 
 /** Siffergruppene i teksten, samlet i kjeder der hver gruppe kan høre til samme nummer. */
 function* kjeder(tekst) {
@@ -77,6 +77,60 @@ export function finnNumre(tekst) {
     }
   }
   return funn;
+}
+
+/**
+ * Numrene i teksten når den kan ha escape-koder. Numrene finnes i en kopi der
+ * hver escape-kode er ett skilletegn, og posisjonene regnes tilbake til teksten,
+ * så alt utenfor et nummer står uendret. En kode som slutter på et siffer
+ * (ESC 7, ESC ( 0) kan også være en løs ESC foran et nummer: da søkes det i
+ * begge tolkninger, og alle treff maskeres.
+ */
+function finnNumreMedEscape(tekst) {
+  if (!tekst.includes("\x1b")) return finnNumre(tekst);
+  const koder = [...tekst.matchAll(ESCAPE)].map((m) => ({ start: m.index, slutt: m.index + m[0].length, siffer: /[0-9]$/.test(m[0]) }));
+  if (koder.length === 0) return finnNumre(tekst);
+  const funn = finnIKopi(tekst, koder);
+  if (koder.some((k) => k.siffer)) funn.push(...finnIKopi(tekst, koder.filter((k) => !k.siffer)));
+  funn.sort((x, y) => x.start - y.start);
+  const samlet = [];
+  for (const f of funn) {
+    const forrige = samlet.at(-1);
+    if (forrige && f.start < forrige.slutt) forrige.slutt = Math.max(forrige.slutt, f.slutt);
+    else samlet.push({ ...f });
+  }
+  return samlet;
+}
+
+function finnIKopi(tekst, koder) {
+  const deler = [];
+  const kart = []; // [start i kopien, start i teksten] for hver bit uten kode
+  let pos = 0;
+  let lengde = 0;
+  for (const k of koder) {
+    // Koder rett etter hverandre er ett skilletegn.
+    if (k.start === pos && deler.length > 0) {
+      pos = k.slutt;
+      continue;
+    }
+    deler.push(tekst.slice(pos, k.start), "\x00");
+    kart.push([lengde, pos]);
+    lengde += k.start - pos + 1;
+    pos = k.slutt;
+  }
+  deler.push(tekst.slice(pos));
+  kart.push([lengde, pos]);
+  const tilTekst = (i) => {
+    let lav = 0;
+    let hoy = kart.length - 1;
+    while (lav < hoy) {
+      const midt = (lav + hoy + 1) >> 1;
+      if (kart[midt][0] <= i) lav = midt;
+      else hoy = midt - 1;
+    }
+    return kart[lav][1] + (i - kart[lav][0]);
+  };
+  return finnNumre(deler.join("")).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
 }
 
 // ---------- hvelvet ----------
@@ -251,57 +305,105 @@ function latHvelv(hjem) {
 const FELT_PDL = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
 const FELT = `${FELT_PDL}|${FELT_PDL.toUpperCase()}`;
 const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
-// Stor forbokstav: A–Z, eller À–Þ i UTF-8.
-const STOR = String.raw`(?:[A-Z]|\xc3[\x80-\x9e])`;
-const ER_STOR = new RegExp(`^${STOR}`);
-const ORD = String.raw`${STOR}[^\s,;:)\]}&=.?!$(\\"'<>/]*`;
 // "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON), FORNAVN = 'Ola'
 const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
 // <fornavn>Ola</fornavn>, også med navnerom
 const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "g");
-// YAML: fornavn: Ola  (ikke Kotlin-parametre som `fornavn: String,`)
-const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^\s"'#|>{\[&*!](?:[^\n#]*[^\s#])?)([ \t]*\r?)$`, "gm");
-const IKKE_NAVN = /^(null|~|true|false)$|[,(){}=<]/;
-// Uten anførselstegn (toString, logfmt, URL): bare ord med stor forbokstav, og ikke
-// når verdien fortsetter som kode (Konstanter.NAVN, Navn(…)).
-const LIK = new RegExp(String.raw`${FOR}(${FELT})=(${ORD}(?: ${ORD})*)(?![\w.(?!$:\[\x80-\xff])`, "g");
+// YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
+const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
+// Uten anførselstegn (toString, logfmt, URL): felt= og verdien fram til , ; ) ] } & = ( <,
+// linjeslutt eller neste «ord=».
+const LIK_START = new RegExp(String.raw`${FOR}(?:${FELT})=`, "g");
+const VERDI_SLUTT = new Set([..."\n\r,;)]}&=(<"]);
+const NESTE_FELT = /[A-Za-z_][\w.-]*=/y;
+
+// Når en verdi uten anførselstegn er et navn og når den er kode. Et navn begynner
+// med en stor ASCII-bokstav, % (URL-koding) eller en byte over 0x7f (Ł, Æ, à).
+// Kode: liten forbokstav, $, siffer, Konstanter.NAVN, it?.navn, person!!.navn,
+// ${…}, Navn::class, Navn(…) og Navn<…>.
+const KAN_VAERE_NAVN = /^[A-Z%\x80-\xff]/;
+const KODE_I_VERDI = /[A-Za-z_]\.[A-Za-z_]|\?\.|!!|\$\{|::|->/;
+// Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.
+const TYPER = new Set(["String", "Int", "Long", "Short", "Byte", "Boolean", "Double", "Float", "Char", "CharSequence", "Any", "Unit", "Number", "LocalDate", "LocalDateTime", "ZonedDateTime", "OffsetDateTime", "Instant", "BigDecimal", "UUID", "Navn"]);
+const erKode = (verdi) => !KAN_VAERE_NAVN.test(verdi) || KODE_I_VERDI.test(verdi);
+const erYamlKode = (verdi) =>
+  /^(null|~|true|false)$/.test(verdi) || /[,(){}=<|[\]]|[;?]$/.test(verdi) || /^[a-z]/.test(verdi) || TYPER.has(verdi);
 
 const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
+function maskerLik(tekst) {
+  const deler = [];
+  let pos = 0;
+  for (const m of tekst.matchAll(LIK_START)) {
+    const start = m.index + m[0].length;
+    if (start < pos) continue;
+    let slutt = start;
+    while (slutt < tekst.length && !VERDI_SLUTT.has(tekst[slutt])) {
+      if (tekst[slutt] !== " " && tekst[slutt] !== "\t") {
+        slutt++;
+        continue;
+      }
+      let etter = slutt;
+      while (etter < tekst.length && (tekst[etter] === " " || tekst[etter] === "\t")) etter++;
+      NESTE_FELT.lastIndex = etter;
+      if (NESTE_FELT.test(tekst)) break;
+      slutt = etter;
+    }
+    while (slutt > start && (tekst[slutt - 1] === " " || tekst[slutt - 1] === "\t")) slutt--;
+    const verdi = tekst.slice(start, slutt);
+    const rettEtter = tekst[start + verdi.length];
+    if (verdi === "" || erKode(verdi) || rettEtter === "(" || rettEtter === "<") continue;
+    deler.push(tekst.slice(pos, start), NAVN);
+    pos = start + verdi.length;
+  }
+  if (deler.length === 0) return tekst;
+  deler.push(tekst.slice(pos));
+  return deler.join("");
+}
+
 function maskerNavnefelt(tekst) {
-  return tekst
-    .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
-      erStoreBokstaver(felt) && !ER_STOR.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
-    )
-    .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
-    .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
-    .replace(YAML, (hele, start, verdi, slutt) => (IKKE_NAVN.test(verdi) ? hele : `${start}${NAVN}${slutt}`))
-    .replace(LIK, (_, felt) => `${felt}=${NAVN}`);
+  return maskerLik(
+    tekst
+      .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
+        erStoreBokstaver(felt) && erKode(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
+      )
+      .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
+      .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
+      .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`)),
+  );
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Et navn i navn.txt står alene når nabotegnet ikke er en bokstav. I UTF-8 er
-// førstebyte C3–C9 latinske bokstaver (U+00C0–U+027F, også × og ÷), og
-// CC 80–CD AF kombinerende tegn (U+0300–U+036F). «, », ’ og hardt mellomrom er ikke bokstaver.
-const NAVN_FOR = String.raw`(?<![A-Za-z0-9_]|[\xc3-\xc9][\x80-\xbf]|\xcc[\x80-\xbf]|\xcd[\x80-\xaf])`;
-const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xc9\xcc]|\xcd[\x80-\xaf])`;
+// Et navn i navn.txt står alene når nabotegnet ikke er en bokstav. I UTF-8 regnes
+// førstebyte C3–DF (U+00C0–U+07FF: latinske, greske og kyrilliske bokstaver,
+// kombinerende tegn, også × og ÷) som bokstaver. C2 («, », ’ og hardt mellomrom) gjør ikke.
+const NAVN_FOR = String.raw`(?<![A-Za-z0-9_]|[\xc3-\xdf][\x80-\xbf])`;
+const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xdf])`;
 
 // Navnene sammenlignes med en kopi av teksten med små bokstaver og samme lengde i
-// byte: A–Z og À–Þ (C3 80–9E, ikke ×) blir små, hardt mellomrom blir to
-// mellomrom og tab ett. Andre bokstaver (Ł, İ, ß) må stå i navn.txt slik de skrives.
-const FOLDES = /[A-Z]|\xc3[\x80-\x96\x98-\x9e]|\xc2\xa0|\t/g;
+// byte: A–Z, og hver bokstav på to byte (U+00C0–U+07FF) der den lille bokstaven
+// også er én bokstav på to byte. Hardt mellomrom blir to mellomrom og tab ett.
+// Bokstaver der store og små har ulik lengde (İ, ß), må stå i navn.txt i begge former.
+const SMÅ_TO_BYTE = new Map();
+for (let kode = 0xc0; kode < 0x800; kode++) {
+  const tegn = String.fromCodePoint(kode);
+  const liten = tegn.toLowerCase();
+  const l = liten.codePointAt(0);
+  if (liten !== tegn && liten.length === 1 && l >= 0x80 && l < 0x800) SMÅ_TO_BYTE.set(b(tegn), b(liten));
+}
+const FOLDES = /[A-Z]|[\xc3-\xdf][\x80-\xbf]|\xc2\xa0|\t/g;
 function fold(tekst) {
   return tekst.replace(FOLDES, (t) => {
     if (t === "\t") return " ";
     if (t === "\xc2\xa0") return "  ";
     if (t.length === 1) return t.toLowerCase();
-    return "\xc3" + String.fromCharCode(t.charCodeAt(1) + 0x20);
+    return SMÅ_TO_BYTE.get(t) ?? t;
   });
 }
-const foldNavn = (s) => s.replace(/[A-ZÀ-ÖØ-Þ]/g, (t) => t.toLowerCase());
+const foldNavn = (s) => [...s].map((t) => (/[A-Z]/.test(t) || SMÅ_TO_BYTE.has(b(t)) ? t.toLowerCase() : t)).join("");
 
 /** Regex for strengene i navn.txt (én per linje, # er kommentar), eller null. Både NFC- og NFD-form. */
 export function lesNavneliste(hjem = hjemmappe()) {
@@ -341,9 +443,8 @@ function maskerNavneliste(tekst, navneliste) {
 // ---------- maskering ----------
 
 /** Masker en tekst i byte-form. Navnefeltene tas bare med `navnefelt` og når teksten har et nummer. */
-export function maskerTekst(rå, hvelv, { navnefelt = true, navneliste = null } = {}) {
-  const tekst = rå.includes("\x1b") ? rå.replace(ESCAPE, "") : rå;
-  const funn = finnNumre(tekst);
+export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null } = {}) {
+  const funn = finnNumreMedEscape(tekst);
   let ut = tekst;
   if (funn.length > 0) {
     const deler = [];

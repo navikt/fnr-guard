@@ -389,6 +389,8 @@ test("navnefelt i nøstet toString, logfmt og URL-spørringer maskeres", () => {
   ].join("\n");
   const ut = masker(tekst).stdout;
   for (const navn of ["Ola", "Nordmann", "Kari", "Hansen", "Lise", "Berg"]) harIkke(ut, navn, `navnet ${navn}`);
+  har(ut, "fornavn=‹navn› etternavn=‹navn›\n");
+  har(ut, "?fornavn=‹navn›&etternavn=‹navn›");
 });
 
 test("navnefeltene bruker lineær tid på lange rekker med mellomrom", () => {
@@ -452,4 +454,85 @@ test("et filsystem uten harde lenker får likevel en nøkkel, og samme nøkkel n
   const b = hentNokkel(hjem, { lenk: ingenLenker });
   assert.equal(a.length, 32);
   assert.ok(a.equals(b), "ulik nøkkel");
+});
+
+// Klassesjekk: escape-koder ved siden av sifre. Én test per tilstand.
+const D7 = lagNummer("710385");
+
+test("escape: to numre som bare en fargekode skiller (git diff --color-words), maskeres begge", () => {
+  const ut = masker(`fnr: \x1b[31m${FNR}\x1b[m\x1b[32m${FNR2}\x1b[m\n`).stdout;
+  harIkke(ut, FNR);
+  harIkke(ut, FNR2);
+  assert.equal(ut.match(/‹fnr:k[0-9a-f]{6}›/g)?.length, 2);
+});
+
+test("escape: et siffer før en fargekode slår seg ikke sammen med nummeret etter", () => {
+  const ut = masker(`5\x1b[0m${FNR}\n`).stdout;
+  harIkke(ut, FNR.slice(1));
+  assert.match(ut, TOKEN);
+});
+
+test("escape: en ESC eller et tegnsett-valg rett før et nummer spiser ikke det første sifferet", () => {
+  for (const tekst of [`x \x1b${D7}\n`, `x \x1b(${FNR}\n`, `x \x1b7${FNR}\n`]) {
+    const ut = masker(tekst).stdout;
+    harIkke(ut, D7.slice(1));
+    harIkke(ut, FNR.slice(1));
+    assert.match(ut, TOKEN);
+  }
+});
+
+test("escape: en uavsluttet OSC skjuler ikke tekst på senere linjer", () => {
+  const ut = masker(`\x1b]0;tittel ${FNR}\nneste linje\n\x07slutt\n`).stdout;
+  harIkke(ut, FNR);
+  har(ut, "neste linje\n");
+});
+
+test("escape: bytes utenfor et nummer er uendret, også escape-kodene", () => {
+  const uten = Buffer.concat([Buffer.from("\x1b[31mrød\x1b[0m og \x1b(B\x1b[m \x1b]8;;u\x07lenke\x1b]8;;\x07\n"), Buffer.from([0x1b, 0x37, 0x1b, 0x5b, 0x00, 0xff])]);
+  const r = spawnSync(process.execPath, [BIN, "masker"], { input: uten, env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+  assert.ok(Buffer.compare(r.stdout, uten) === 0, "utdata uten nummer er ulik inndata");
+  const med = masker(`\x1b[31mA: ${FNR}\x1b[0m\n`).stdout;
+  lik(med.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), "\x1b[31mA: T\x1b[0m\n");
+});
+
+// Klassesjekk: verdien etter et navnefelt uten anførselstegn. Én test per tilstand.
+test("navneverdi: alle forbokstaver, prosent-koding, æøå, hardt mellomrom og to mellomrom maskeres hele", () => {
+  const tekst = [
+    `ident=${FNR}`,
+    `Person(fornavn=Łukasz, etternavn=Šimkus)`,
+    `UPDATE P SET FORNAVN = 'Łucja';`,
+    `{"FORNAVN": "Żaneta"}`,
+    `GET /p?fornavn=%C3%98rjan&etternavn=%C3%85se HTTP/1.1`,
+    `Person(fornavn=Lorànt, etternavn=Nagy)`,
+    `  mellomnavn: Lorà`,
+    `Person(navn=Anne Marie Hansen)`,
+    `Person(fornavn=Ola  Nordmann, etternavn=O'Brien, mellomnavn=Kåre\tJon)`,
+    `Person(etternavn=Utropstegn!) navn=Per Punktum.`,
+  ].join("\n");
+  const ut = masker(tekst).stdout;
+  for (const navn of ["Łukasz", "Šimkus", "Łucja", "Żaneta", "%C3%98rjan", "%C3%85se", "Lorànt", "Nagy", "Lorà", "Marie", "Hansen", "Nordmann", "Brien", "Jon", "Utropstegn", "Punktum"]) harIkke(ut, navn, `navnet ${navn}`);
+});
+
+test("navneverdi: typer og kode etter et navnefelt står urørt", () => {
+  const kode = [
+    `val ident = "${FNR}"`,
+    `Person(navn=Navn<String>())`,
+    `  navn: string;`,
+    `  navn: Navn;`,
+    `  navn: string | null;`,
+    `  fornavn: Scalars['String']['output'];`,
+    `    navn: String`,
+    `    fornavn: String?`,
+    `    etternavn: LocalDate`,
+  ].join("\n");
+  const ut = masker(kode).stdout;
+  lik(ut.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), kode.replace(FNR, "T"));
+});
+
+// Klassesjekk: store og små bokstaver i navn.txt for alle bokstaver med samme lengde i UTF-8.
+test("navn.txt: Ł, Š, Ž, Ő, gresk og kyrillisk følger store og små bokstaver", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Šimon\nŁUKASZ\nИван\nŐrs\n");
+  const ut = masker("šimon ŠIMON łukasz Łukasz иван ИВАН őrs ŐRS Šimonsen Иванов\n", { hjem }).stdout;
+  lik(ut, "‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› Šimonsen Иванов\n");
 });
