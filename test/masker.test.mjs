@@ -4,13 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { BIN, DNR, FNR, HNR, lagNummer } from "./hjelpere.mjs";
 import { finnIRad } from "../src/kjerne.mjs";
-import { finnNumre, maskerStrom } from "../src/masker.mjs";
+import { finnNumre, hentNokkel, maskerStrom } from "../src/masker.mjs";
 
 const TNR = lagNummer("158385");
 const FNR2 = lagNummer("010190");
@@ -27,10 +27,11 @@ function harIkke(tekst, del, hva = "teksten") {
   if (tekst.includes(del)) assert.fail(`${hva} inneholder et nummer eller navn som skulle vært maskert: ${skjul(tekst).slice(0, 400)}`);
 }
 
+const MB = 1024 * 1024;
 const nyHjem = () => mkdtempSync(join(tmpdir(), "fnr-guard-hjem-"));
 
 function masker(input, { hjem = nyHjem(), args = [] } = {}) {
-  const r = spawnSync(process.execPath, [BIN, "masker", ...args], { input, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+  const r = spawnSync(process.execPath, [BIN, "masker", ...args], { input, encoding: "utf8", maxBuffer: 64 * MB, env: { ...process.env, FNR_GUARD_HJEM: hjem } });
   return { ...r, hjem };
 }
 
@@ -255,7 +256,6 @@ async function strom(deler, { hjem = nyHjem(), linje = true } = {}) {
   await maskerStrom(Readable.from(deler.map((d) => Buffer.from(d))), mottak, { hjem, linje, advar: () => {} });
   return Buffer.concat(ut).toString("utf8");
 }
-const MB = 1024 * 1024;
 
 test("en linje over 1 MB uten bokstaver deles ikke midt i et nummer", async () => {
   const ut = await strom([",".repeat(MB + 100) + FNR.slice(0, 6), "-" + FNR.slice(6) + "\n"]);
@@ -311,7 +311,7 @@ test("en nøkkel som en annen prosess ennå ikke har skrevet, ventes på", async
   let ut = "";
   barn.stdout.on("data", (d) => (ut += d));
   barn.stdin.end(FNR);
-  setTimeout(() => writeFileSync(join(hjem, "nokkel"), "cd".repeat(32) + "\n"), 150);
+  setTimeout(() => writeFileSync(join(hjem, "nokkel"), "cd".repeat(32) + "\n"), 500);
   const kode = await new Promise((r) => barn.on("close", r));
   assert.equal(kode, 0);
   assert.match(ut, TOKEN);
@@ -410,4 +410,46 @@ test("kode ved siden av et nummer blir ikke maskert som navn", () => {
   ].join("\n");
   const ut = masker(kode).stdout;
   lik(ut.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), kode.replace(FNR, "T"));
+});
+
+test("navn.txt med 1000 navn masker 1 MB på under 2 sekunder", () => {
+  const hjem = nyHjem();
+  const bokstaver = "abcdefghijklmnopqrstuvwxyzæøå";
+  const ord = (i, n) => {
+    let s = "";
+    for (let k = 0; k < n; k++) s += bokstaver[(i * 7 + k * 13 + Math.floor(i / 29) * k) % bokstaver.length];
+    return s[0].toUpperCase() + s.slice(1);
+  };
+  const navn = Array.from({ length: 1000 }, (_, i) => (i % 2 ? `${ord(i, 6)} ${ord(i + 500, 8)}` : ord(i, 7)));
+  writeFileSync(join(hjem, "navn.txt"), navn.join("\n") + "\n");
+  const prosa = "Dette er en vanlig setning med æøå og «sitater», tall 12 34 og ord.\n".repeat(Math.ceil(MB / 70));
+  const start = Date.now();
+  const r = masker(prosa + navn[1] + "\n", { hjem });
+  assert.equal(r.status, 0);
+  assert.ok(Date.now() - start < 2000, `brukte ${Date.now() - start} ms`);
+  harIkke(r.stdout, navn[1]);
+});
+
+test("en hjemmemappe som ikke kan skrives til, går når nøkkelen finnes", () => {
+  const hjem = nyHjem();
+  const før = masker(FNR, { hjem }).stdout;
+  chmodSync(hjem, 0o500);
+  try {
+    const r = masker(FNR, { hjem });
+    assert.equal(r.status, 0, skjul(r.stderr));
+    lik(r.stdout, før);
+  } finally {
+    chmodSync(hjem, 0o700);
+  }
+});
+
+test("et filsystem uten harde lenker får likevel en nøkkel, og samme nøkkel neste gang", () => {
+  const hjem = nyHjem();
+  const ingenLenker = () => {
+    throw Object.assign(new Error("lenker støttes ikke"), { code: "ENOTSUP" });
+  };
+  const a = hentNokkel(hjem, { lenk: ingenLenker });
+  const b = hentNokkel(hjem, { lenk: ingenLenker });
+  assert.equal(a.length, 32);
+  assert.ok(a.equals(b), "ulik nøkkel");
 });

@@ -86,31 +86,50 @@ const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 const vent = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
- * Nøkkelen lages i en egen fil og lenkes på plass, så ingen prosess ser en
- * halvskrevet nøkkel. Er fila likevel tom (en prosess krasjet eller skriver
- * fortsatt), ventes det i opptil 2 sekunder.
+ * Leser nøkkelen, og lager den hvis den mangler. En ny nøkkel skrives til en
+ * egen fil og lenkes på plass, så ingen prosess ser den halvskrevet. På et
+ * filsystem uten harde lenker skrives den direkte, og da kan en annen prosess
+ * se fila tom et øyeblikk: en tom fil ventes på i opptil 2 sekunder.
+ * `lenk` kan byttes ut i tester.
  */
-function hentNokkel(hjem) {
+export function hentNokkel(hjem, { lenk = linkSync } = {}) {
   const fil = join(hjem, "nokkel");
-  const tmp = `${fil}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+  const les = () => {
     try {
-      linkSync(tmp, fil);
+      return readFileSync(fil, "utf8").trim();
     } catch (e) {
-      if (e.code !== "EEXIST") throw e;
+      if (e.code === "ENOENT") return null;
+      throw e;
     }
-  } finally {
+  };
+  let nokkel = les();
+  if (nokkel === null) {
+    const ny = randomBytes(32).toString("hex") + "\n";
+    const tmp = `${fil}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, ny, { mode: 0o600, flag: "wx" });
     try {
-      unlinkSync(tmp);
-    } catch {}
+      lenk(tmp, fil);
+    } catch (e) {
+      if (e.code !== "EEXIST") {
+        try {
+          writeFileSync(fil, ny, { mode: 0o600, flag: "wx" });
+        } catch (e2) {
+          if (e2.code !== "EEXIST") throw e2;
+        }
+      }
+    } finally {
+      try {
+        unlinkSync(tmp);
+      } catch {}
+    }
+    nokkel = les();
   }
-  for (let forsok = 0; ; forsok++) {
-    const nokkel = readFileSync(fil, "utf8").trim();
-    if (/^[0-9a-f]{64}$/.test(nokkel)) return Buffer.from(nokkel, "hex");
-    if (forsok >= 40) throw new Error(`${fil} har feil form (skal være 64 hex-tegn)`);
+  for (let forsok = 0; nokkel === "" && forsok < 40; forsok++) {
     vent(50);
+    nokkel = les();
   }
+  if (!/^[0-9a-f]{64}$/.test(nokkel ?? "")) throw new Error(`${fil} har feil form (skal være 64 hex-tegn)`);
+  return Buffer.from(nokkel, "hex");
 }
 
 /**
@@ -265,28 +284,24 @@ function maskerNavnefelt(tekst) {
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Et navn i navn.txt står alene når nabotegnet ikke er en bokstav. I UTF-8 er
-// latinske bokstaver (U+00C0–U+024F) to byte med førstebyte C3–C9, og
-// kombinerende tegn (U+0300–U+036F) CC 80–CD AF. «, », ’ og hardt mellomrom er ikke bokstaver.
+// førstebyte C3–C9 latinske bokstaver (U+00C0–U+027F, også × og ÷), og
+// CC 80–CD AF kombinerende tegn (U+0300–U+036F). «, », ’ og hardt mellomrom er ikke bokstaver.
 const NAVN_FOR = String.raw`(?<![A-Za-z0-9_]|[\xc3-\xc9][\x80-\xbf]|\xcc[\x80-\xbf]|\xcd[\x80-\xaf])`;
 const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xc9\xcc]|\xcd[\x80-\xaf])`;
-const MELLOMROM = String.raw`(?:[ \t]|\xc2\xa0){1,3}`;
 
-/** Mønster for ett navn: hvert tegn i store eller små bokstaver, mellomrom som mellomrom eller hardt mellomrom. */
-function navnemonster(navn) {
-  let ut = "";
-  for (const del of navn.split(/(\s+)/u)) {
-    if (!del) continue;
-    if (/^\s+$/u.test(del)) {
-      ut += MELLOMROM;
-      continue;
-    }
-    for (const tegn of del) {
-      const former = [...new Set([tegn, tegn.toLowerCase(), tegn.toUpperCase()])].map((x) => escape(b(x)));
-      ut += former.length > 1 ? `(?:${former.join("|")})` : former[0];
-    }
-  }
-  return ut;
+// Navnene sammenlignes med en kopi av teksten med små bokstaver og samme lengde i
+// byte: A–Z og À–Þ (C3 80–9E, ikke ×) blir små, hardt mellomrom blir to
+// mellomrom og tab ett. Andre bokstaver (Ł, İ, ß) må stå i navn.txt slik de skrives.
+const FOLDES = /[A-Z]|\xc3[\x80-\x96\x98-\x9e]|\xc2\xa0|\t/g;
+function fold(tekst) {
+  return tekst.replace(FOLDES, (t) => {
+    if (t === "\t") return " ";
+    if (t === "\xc2\xa0") return "  ";
+    if (t.length === 1) return t.toLowerCase();
+    return "\xc3" + String.fromCharCode(t.charCodeAt(1) + 0x20);
+  });
 }
+const foldNavn = (s) => s.replace(/[A-ZÀ-ÖØ-Þ]/g, (t) => t.toLowerCase());
 
 /** Regex for strengene i navn.txt (én per linje, # er kommentar), eller null. Både NFC- og NFD-form. */
 export function lesNavneliste(hjem = hjemmappe()) {
@@ -302,12 +317,25 @@ export function lesNavneliste(hjem = hjemmappe()) {
     const navn = rå.trim();
     if (navn.length < 2 || navn.startsWith("#")) continue;
     for (const form of new Set([navn.normalize("NFC"), navn.normalize("NFD")])) {
-      monstre.set(navnemonster(form), Buffer.byteLength(form));
+      const deler = foldNavn(form).split(/\s+/u).map((d) => escape(b(d)));
+      monstre.set(deler.join(" {1,6}"), Buffer.byteLength(form));
     }
   }
   if (monstre.size === 0) return null;
   const sortert = [...monstre].sort((x, y) => y[1] - x[1]).map(([m]) => m);
   return new RegExp(`${NAVN_FOR}(?:${sortert.join("|")})${NAVN_ETTER}`, "g");
+}
+
+function maskerNavneliste(tekst, navneliste) {
+  const deler = [];
+  let pos = 0;
+  for (const m of fold(tekst).matchAll(navneliste)) {
+    deler.push(tekst.slice(pos, m.index), NAVN);
+    pos = m.index + m[0].length;
+  }
+  if (deler.length === 0) return tekst;
+  deler.push(tekst.slice(pos));
+  return deler.join("");
 }
 
 // ---------- maskering ----------
@@ -328,7 +356,7 @@ export function maskerTekst(rå, hvelv, { navnefelt = true, navneliste = null } 
     ut = deler.join("");
     if (navnefelt) ut = maskerNavnefelt(ut);
   }
-  if (navneliste) ut = ut.replace(navneliste, NAVN);
+  if (navneliste) ut = maskerNavneliste(ut, navneliste);
   return ut;
 }
 
