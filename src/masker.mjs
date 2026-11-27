@@ -17,7 +17,7 @@
 // nummer til stdout eller stderr.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { blokkertType, masker as stjerner } from "./kjerne.mjs";
@@ -106,16 +106,34 @@ function trygtKutt(tekst, navneliste) {
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
+const vent = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Nøkkelen lages i en egen fil og lenkes på plass, så ingen prosess ser en
+ * halvskrevet nøkkel. Er fila likevel tom (en prosess krasjet eller skriver
+ * fortsatt), ventes det i opptil 2 sekunder.
+ */
 function hentNokkel(hjem) {
   const fil = join(hjem, "nokkel");
+  const tmp = `${fil}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync(fil, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
-  } catch (e) {
-    if (e.code !== "EEXIST") throw e;
+    writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+    try {
+      linkSync(tmp, fil);
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {}
   }
-  const nokkel = readFileSync(fil, "utf8").trim();
-  if (!/^[0-9a-f]{64}$/.test(nokkel)) throw new Error(`${fil} har feil form (skal være 64 hex-tegn)`);
-  return Buffer.from(nokkel, "hex");
+  for (let forsok = 0; ; forsok++) {
+    const nokkel = readFileSync(fil, "utf8").trim();
+    if (/^[0-9a-f]{64}$/.test(nokkel)) return Buffer.from(nokkel, "hex");
+    if (forsok >= 40) throw new Error(`${fil} har feil form (skal være 64 hex-tegn)`);
+    vent(50);
+  }
 }
 
 /**
@@ -128,14 +146,12 @@ export function aapneHvelv(hjem = hjemmappe()) {
   const nokkel = hentNokkel(hjem);
   const nidPerPrefiks = new Map(); // prefikslengde → Map(prefiks → N-ID)
   const tilNummer = new Map(); // token-id → nummer, null når to numre har samme id
-  const kTilId = new Map(); // nummer → k-id
   const advarsler = [];
 
   const husk = (id, nummer) => {
     const har = tilNummer.get(id);
     if (har === undefined) tilNummer.set(id, nummer);
     else if (har !== nummer) tilNummer.set(id, null);
-    if (id.startsWith("k") && !kTilId.has(nummer)) kTilId.set(nummer, id);
   };
   const huskNid = (prefiks, id) => {
     if (!nidPerPrefiks.has(prefiks.length)) nidPerPrefiks.set(prefiks.length, new Map());
@@ -188,11 +204,9 @@ export function aapneHvelv(hjem = hjemmappe()) {
         registrer(nid, nummer);
         return nid;
       }
-      const kjent = kTilId.get(nummer);
-      if (kjent) return kjent;
       const hmac = createHmac("sha256", nokkel).update(nummer).digest("hex");
-      // 6 hex-tegn er nok til at to numre sjelden kolliderer. Kolliderer de
-      // likevel, får det nye nummeret et lengre prefiks, så oppslag er entydig.
+      // 6 hex-tegn er nok til at to numre sjelden kolliderer. Er prefikset tatt
+      // av et annet nummer, eller av to (samtidige prosesser), brukes et lengre.
       for (let lengde = 6; lengde <= 64; lengde += 2) {
         const id = "k" + hmac.slice(0, lengde);
         const eier = tilNummer.get(id);

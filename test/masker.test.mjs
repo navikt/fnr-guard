@@ -2,7 +2,7 @@
 // rød test skriver aldri et nummer ut.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -175,7 +175,8 @@ test("kollisjon på 6 hex-tegn gir det nye nummeret et lengre token", () => {
   const prefiks = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR).digest("hex").slice(0, 8);
   writeFileSync(join(hjem, "hvelv.tsv"), `tok\tk${prefiks.slice(0, 6)}\t${FNR2}\n`, { mode: 0o600 });
   lik(masker(FNR, { hjem }).stdout, `‹fnr:k${prefiks}›`);
-  lik(masker(FNR2, { hjem }).stdout, `‹fnr:k${prefiks.slice(0, 6)}›`);
+  const egen = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR2).digest("hex").slice(0, 6);
+  lik(masker(FNR2, { hjem }).stdout, `‹fnr:k${egen}›`);
 });
 
 test("importer gir N-ID-token og skriver bare antall", () => {
@@ -302,4 +303,30 @@ test("navnefelt i JSON inne i JSON, i toString og med store bokstaver maskeres",
   const ut = masker(tekst).stdout;
   for (const navn of ["Ola", "Petter", "Nordmann", "Lise"]) harIkke(ut, navn, `navnet ${navn}`);
   har(ut, `kopi(fornavn=fornavn, etternavn=it.etternavn, mellomnavn=null)`);
+});
+
+test("en nøkkel som en annen prosess ennå ikke har skrevet, ventes på", async () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "nokkel"), "", { mode: 0o600 });
+  const barn = spawn(process.execPath, [BIN, "masker"], { env: { ...process.env, FNR_GUARD_HJEM: hjem } });
+  let ut = "";
+  barn.stdout.on("data", (d) => (ut += d));
+  barn.stdin.end(FNR);
+  setTimeout(() => writeFileSync(join(hjem, "nokkel"), "cd".repeat(32) + "\n"), 150);
+  const kode = await new Promise((r) => barn.on("close", r));
+  assert.equal(kode, 0);
+  assert.match(ut, TOKEN);
+});
+
+test("to numre som deler et token fra to samtidige prosesser, får hvert sitt token", () => {
+  const hjem = nyHjem();
+  const nokkel = "ab".repeat(32);
+  writeFileSync(join(hjem, "nokkel"), nokkel + "\n", { mode: 0o600 });
+  const kort = createHmac("sha256", Buffer.from(nokkel, "hex")).update(FNR).digest("hex").slice(0, 6);
+  writeFileSync(join(hjem, "hvelv.tsv"), `tok\tk${kort}\t${FNR}\ntok\tk${kort}\t${FNR2}\n`, { mode: 0o600 });
+  const [a, b] = masker(`${FNR} ${FNR2}`, { hjem }).stdout.split(" ");
+  assert.notEqual(a, b);
+  const til = join(hjem, "ut.txt");
+  assert.equal(oppslag(`${a} ${b}`, ["--til", til], hjem).status, 0);
+  lik(readFileSync(til, "utf8"), `${FNR} ${FNR2}`);
 });
