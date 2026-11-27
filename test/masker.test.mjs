@@ -379,3 +379,35 @@ test("samme nummer får samme token etter at nøkkelen er laget på nytt", () =>
   rmSync(join(hjem, "nokkel"));
   lik(masker(FNR, { hjem }).stdout, før);
 });
+
+test("navnefelt i nøstet toString, logfmt og URL-spørringer maskeres", () => {
+  const tekst = [
+    `ident=${FNR}`,
+    `Person(navn=Navn(fornavn=Ola, etternavn=Nordmann))`,
+    `fornavn=Kari etternavn=Hansen`,
+    `GET /api/person?fornavn=Lise&etternavn=Berg HTTP/1.1`,
+  ].join("\n");
+  const ut = masker(tekst).stdout;
+  for (const navn of ["Ola", "Nordmann", "Kari", "Hansen", "Lise", "Berg"]) harIkke(ut, navn, `navnet ${navn}`);
+});
+
+test("navnefeltene bruker lineær tid på lange rekker med mellomrom", () => {
+  const tekst = `${FNR}\nPerson(fornavn=A${" ".repeat(100_000)}x)\n  fornavn: A${" ".repeat(100_000)}x\n`;
+  const start = Date.now();
+  const r = masker(tekst);
+  assert.equal(r.status, 0);
+  assert.ok(Date.now() - start < 2000, `brukte ${Date.now() - start} ms`);
+});
+
+test("kode ved siden av et nummer blir ikke maskert som navn", () => {
+  const kode = [
+    `val ident = "${FNR}"`,
+    `Person(navn=Konstanter.NAVN, x=1)`,
+    `kopi(navn=it?.navn, fornavn=person!!.fornavn)`,
+    `log.info { "navn=\${person.navn}" }`,
+    `const val NAVN = "melosys-api"`,
+    `val navn: String = hent()`,
+  ].join("\n");
+  const ut = masker(kode).stdout;
+  lik(ut.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), kode.replace(FNR, "T"));
+});

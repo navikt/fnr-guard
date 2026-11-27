@@ -228,29 +228,38 @@ function latHvelv(hjem) {
 
 // ---------- navn ----------
 
-const FELT = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
+// Feltnavnene skrevet nøyaktig som i PDL (camelCase) eller med bare store bokstaver (SQL).
+const FELT_PDL = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
+const FELT = `${FELT_PDL}|${FELT_PDL.toUpperCase()}`;
 const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
-// Feltnavnene uavhengig av store og små bokstaver (FORNAVN i SQL).
-// "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON)
-const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?!\4)(?:[^\\\n]|\\.))+)\4`, "gi");
+// Stor forbokstav: A–Z, eller À–Þ i UTF-8.
+const STOR = String.raw`(?:[A-Z]|\xc3[\x80-\x9e])`;
+const ER_STOR = new RegExp(`^${STOR}`);
+const ORD = String.raw`${STOR}[^\s,;:)\]}&=.?!$(\\"'<>/]*`;
+// "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON), FORNAVN = 'Ola'
+const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
 // .fornavn("Ola")
-const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "gi");
+const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
 // <fornavn>Ola</fornavn>, også med navnerom
-const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "gi");
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "g");
 // YAML: fornavn: Ola  (ikke Kotlin-parametre som `fornavn: String,`)
-const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^\s"'#|>{\[&*!][^\n#]*?)([ \t]*\r?)$`, "gmi");
+const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^\s"'#|>{\[&*!](?:[^\n#]*[^\s#])?)([ \t]*\r?)$`, "gm");
 const IKKE_NAVN = /^(null|~|true|false)$|[,(){}=<]/;
-// toString fra Kotlin: Person(fornavn=Ola, etternavn=Nordmann). Ikke kode som fornavn=it.fornavn.
-const LIK = new RegExp(String.raw`${FOR}(${FELT})=(?![=\s"'\\])([^,)\]}\n]+?)(?=\s*[,)\]}]|[ \t]*\r?$)`, "gmi");
-const IKKE_NAVN_LIK = /^(null|[a-z_$][\w.$]*)$|[(=<"']/;
+// Uten anførselstegn (toString, logfmt, URL): bare ord med stor forbokstav, og ikke
+// når verdien fortsetter som kode (Konstanter.NAVN, Navn(…)).
+const LIK = new RegExp(String.raw`${FOR}(${FELT})=(${ORD}(?: ${ORD})*)(?![\w.(?!$:\[\x80-\xff])`, "g");
+
+const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
 function maskerNavnefelt(tekst) {
   return tekst
-    .replace(SITERT, (_, q, felt, mellom, s) => `${q}${felt}${q}${mellom}${s}${NAVN}${s}`)
+    .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
+      erStoreBokstaver(felt) && !ER_STOR.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
+    )
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
     .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
     .replace(YAML, (hele, start, verdi, slutt) => (IKKE_NAVN.test(verdi) ? hele : `${start}${NAVN}${slutt}`))
-    .replace(LIK, (hele, felt, verdi) => (IKKE_NAVN_LIK.test(verdi) ? hele : `${felt}=${NAVN}`));
+    .replace(LIK, (_, felt) => `${felt}=${NAVN}`);
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
