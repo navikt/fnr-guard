@@ -139,6 +139,17 @@ test("--linje masker numre og navn.txt linje for linje, uten navnefeltene", () =
   harIkke(ut, "Kari");
 });
 
+test("navnefeltene maskeres når teksten alt har et token, så utskrift fra --linje kan maskeres på nytt", () => {
+  const hjem = nyHjem();
+  const rå = `{"fnr": "${FNR}", "fornavn": "Ola"}\n`;
+  const linje = masker(rå, { hjem, args: ["--linje"] }).stdout;
+  har(linje, `"fornavn": "Ola"`);
+  const igjen = masker(linje, { hjem }).stdout;
+  lik(igjen, masker(rå, { hjem }).stdout);
+  har(igjen, `"fornavn": "‹navn›"`);
+  lik(masker(`"‹fnr:N27›", "etternavn": "Berg"`, { hjem }).stdout, `"‹fnr:N27›", "etternavn": "‹navn›"`);
+});
+
 test("binære data og UTF-8 går byte for byte uendret gjennom", () => {
   const alle = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
   const input = Buffer.concat([alle, Buffer.from(" æøå ‹x› \r\n"), alle]);

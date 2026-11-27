@@ -3,7 +3,7 @@
 // `fnr-guard masker` leser stdin og skriver stdout. Gyldige fødsels- og
 // D-numre blir et stabilt token, ‹fnr:N27› for et nummer med N-ID og
 // ‹fnr:k1a2b3c› (HMAC med en lokal nøkkel) for de andre. H- og T-numre vises.
-// Når teksten har minst ett nummer, blir verdiene i PDL-navnefeltene ‹navn›.
+// Når teksten har minst ett nummer eller token, blir verdiene i PDL-navnefeltene ‹navn›.
 // Strengene i navn.txt maskeres alltid.
 //
 // Teksten behandles byte for byte (latin1), så binære data og UTF-8 går
@@ -32,6 +32,9 @@ const b = (s) => Buffer.from(s, "utf8").toString("latin1");
 const VENSTRE = b("‹");
 const HOYRE = b("›");
 const NAVN = b("‹navn›");
+// Et token maskeren selv har laget. Det teller som et nummer for navnelaget,
+// så tekst maskert med --linje kan maskeres på nytt med navnefeltene.
+const HAR_TOKEN = new RegExp(`${VENSTRE}fnr:(?:N\\d+|k[0-9a-f]{6,64})${HOYRE}`);
 
 const SIFFERGRUPPE = /[0-9]+/g;
 const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
@@ -402,7 +405,7 @@ function maskerNavneliste(tekst, navneliste) {
 
 // ---------- maskering ----------
 
-/** Masker en tekst i byte-form. Navnefeltene tas bare med `navnefelt` og når teksten har et nummer. */
+/** Masker en tekst i byte-form. Navnefeltene tas bare med `navnefelt` og når teksten har et nummer eller et token. */
 export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null } = {}) {
   const funn = finnNumreMedEscape(tekst);
   let ut = tekst;
@@ -415,8 +418,8 @@ export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null 
     }
     deler.push(tekst.slice(pos));
     ut = deler.join("");
-    if (navnefelt) ut = maskerNavnefelt(ut);
   }
+  if (navnefelt && (funn.length > 0 || HAR_TOKEN.test(tekst))) ut = maskerNavnefelt(ut);
   if (navneliste) ut = maskerNavneliste(ut, navneliste);
   return ut;
 }
