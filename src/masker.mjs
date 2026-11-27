@@ -313,66 +313,25 @@ const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\
 const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "g");
 // YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
 const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
-// Uten anførselstegn (toString, logfmt, URL): felt= og verdien fram til , ; ) ] } & = ( <,
-// linjeslutt eller neste «ord=».
-const LIK_START = new RegExp(String.raw`${FOR}(?:${FELT})=`, "g");
-const VERDI_SLUTT = new Set([..."\n\r,;)]}&=(<"]);
-const NESTE_FELT = /[A-Za-z_][\w.-]*=/y;
-
-// Når en verdi uten anførselstegn er et navn og når den er kode. Et navn begynner
-// med en stor ASCII-bokstav, % (URL-koding) eller en byte over 0x7f (Ł, Æ, à).
-// Kode: liten forbokstav, $, siffer, Konstanter.NAVN, it?.navn, person!!.navn,
-// ${…}, Navn::class, Navn(…) og Navn<…>.
-const KAN_VAERE_NAVN = /^[A-Z%\x80-\xff]/;
-const KODE_I_VERDI = /[A-Za-z_]\.[A-Za-z_]|\?\.|!!|\$\{|::|->/;
 // Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.
 const TYPER = new Set(["String", "Int", "Long", "Short", "Byte", "Boolean", "Double", "Float", "Char", "CharSequence", "Any", "Unit", "Number", "LocalDate", "LocalDateTime", "ZonedDateTime", "OffsetDateTime", "Instant", "BigDecimal", "UUID", "Navn"]);
-const erKode = (verdi) => !KAN_VAERE_NAVN.test(verdi) || KODE_I_VERDI.test(verdi);
 const erYamlKode = (verdi) =>
   /^(null|~|true|false)$/.test(verdi) || /[,(){}=<|[\]]|[;?]$/.test(verdi) || /^[a-z]/.test(verdi) || TYPER.has(verdi);
+// Med bare store bokstaver i feltnavnet (SQL, konstanter) er en verdi som begynner med
+// liten bokstav, siffer, $, % eller { kode eller en formatstreng, ikke et navn.
+const ER_KODE_ETTER_STORE = /^[a-z0-9$%{]/;
 
 const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
-function maskerLik(tekst) {
-  const deler = [];
-  let pos = 0;
-  for (const m of tekst.matchAll(LIK_START)) {
-    const start = m.index + m[0].length;
-    if (start < pos) continue;
-    let slutt = start;
-    while (slutt < tekst.length && !VERDI_SLUTT.has(tekst[slutt])) {
-      if (tekst[slutt] !== " " && tekst[slutt] !== "\t") {
-        slutt++;
-        continue;
-      }
-      let etter = slutt;
-      while (etter < tekst.length && (tekst[etter] === " " || tekst[etter] === "\t")) etter++;
-      NESTE_FELT.lastIndex = etter;
-      if (NESTE_FELT.test(tekst)) break;
-      slutt = etter;
-    }
-    while (slutt > start && (tekst[slutt - 1] === " " || tekst[slutt - 1] === "\t")) slutt--;
-    const verdi = tekst.slice(start, slutt);
-    const rettEtter = tekst[start + verdi.length];
-    if (verdi === "" || erKode(verdi) || rettEtter === "(" || rettEtter === "<") continue;
-    deler.push(tekst.slice(pos, start), NAVN);
-    pos = start + verdi.length;
-  }
-  if (deler.length === 0) return tekst;
-  deler.push(tekst.slice(pos));
-  return deler.join("");
-}
-
+// Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke (D6, Rune 27.11.2026).
 function maskerNavnefelt(tekst) {
-  return maskerLik(
-    tekst
-      .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
-        erStoreBokstaver(felt) && erKode(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
-      )
-      .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
-      .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
-      .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`)),
-  );
+  return tekst
+    .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
+      erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
+    )
+    .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
+    .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
+    .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`));
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -601,6 +560,7 @@ Bruk:
   fnr-guard masker importer [--fra <fil>]     les N-ID-er inn i hvelvet (standard: $TMPDIR/opencode/fnr-navn.json)
 
 --linje masker linje for linje uten navnefeltene (for kommandoer i bakgrunnen).
+En linje deles aldri. En linje over 50 MB gir feil (exit 2).
 Hvelvet, nøkkelen og navn.txt ligger i ~/.config/fnr-guard (FNR_GUARD_HJEM overstyrer).
 Exit-kode: 0 = ok, 1 = ukjente token ved oppslag, 2 = feil.`;
 

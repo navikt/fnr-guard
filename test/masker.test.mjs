@@ -257,13 +257,13 @@ async function strom(deler, { hjem = nyHjem(), linje = true } = {}) {
   return Buffer.concat(ut).toString("utf8");
 }
 
-test("en linje over 1 MB uten bokstaver deles ikke midt i et nummer", async () => {
+test("--linje: et nummer delt over to biter i en lang linje uten bokstaver maskeres", async () => {
   const ut = await strom([",".repeat(MB + 100) + FNR.slice(0, 6), "-" + FNR.slice(6) + "\n"]);
   harIkke(ut.replace(/[^0-9]/g, ""), FNR, "sifrene i utdata");
   assert.match(ut, TOKEN);
 });
 
-test("en linje over 1 MB deles ikke midt i et navn fra navn.txt", async () => {
+test("--linje: et navn fra navn.txt delt over to biter i en lang linje maskeres", async () => {
   const hjem = nyHjem();
   writeFileSync(join(hjem, "navn.txt"), "Kariq Nordmannq\n");
   const ut = await strom(["a ".repeat(MB / 2 + 100) + "Kariq ", "Nordmannq b\n"], { hjem });
@@ -292,15 +292,14 @@ test("navn.txt er uavhengig av store og små bokstaver også for æøå, og av N
   lik(ut, "‹navn› / ‹navn› / ‹navn› / ‹navn› / Ørjan Åsen\n");
 });
 
-test("navnefelt i JSON inne i JSON, i toString og med store bokstaver maskeres", () => {
+test("navnefelt i JSON inne i JSON og med store bokstaver maskeres", () => {
   const tekst = [
     `{"payload":"{\\"ident\\":\\"${FNR}\\",\\"fornavn\\":\\"Ola\\"}"}`,
-    `Person(ident=${FNR2}, fornavn=Petter, etternavn=Nordmann)`,
     `UPDATE PERSON SET FORNAVN = 'Lise' WHERE X = 1;`,
     `kopi(fornavn=fornavn, etternavn=it.etternavn, mellomnavn=null)`,
   ].join("\n");
   const ut = masker(tekst).stdout;
-  for (const navn of ["Ola", "Petter", "Nordmann", "Lise"]) harIkke(ut, navn, `navnet ${navn}`);
+  for (const navn of ["Ola", "Lise"]) harIkke(ut, navn, `navnet ${navn}`);
   har(ut, `kopi(fornavn=fornavn, etternavn=it.etternavn, mellomnavn=null)`);
 });
 
@@ -340,7 +339,7 @@ test("--linje: en lang linje med minifisert JSON maskeres helt, i lineær tid", 
   assert.ok(ut === linje, "utdata er ulik inndata");
 });
 
-test("--linje: et nummer delt av 64 byte skilletegn og fargekoder over en bit-grense maskeres", async () => {
+test("--linje: et nummer delt av et skilletegn og 21 fargekoder over en bit-grense maskeres", async () => {
   const f = FNR;
   const ut = await strom(["x".repeat(MB + 10) + " " + f.slice(0, 4) + "-" + "\x1b[m".repeat(21), f.slice(4) + "\n"]);
   harIkke(ut.replace(/[^0-9]/g, ""), f, "sifrene i utdata");
@@ -378,19 +377,6 @@ test("samme nummer får samme token etter at nøkkelen er laget på nytt", () =>
   const før = masker(FNR, { hjem }).stdout;
   rmSync(join(hjem, "nokkel"));
   lik(masker(FNR, { hjem }).stdout, før);
-});
-
-test("navnefelt i nøstet toString, logfmt og URL-spørringer maskeres", () => {
-  const tekst = [
-    `ident=${FNR}`,
-    `Person(navn=Navn(fornavn=Ola, etternavn=Nordmann))`,
-    `fornavn=Kari etternavn=Hansen`,
-    `GET /api/person?fornavn=Lise&etternavn=Berg HTTP/1.1`,
-  ].join("\n");
-  const ut = masker(tekst).stdout;
-  for (const navn of ["Ola", "Nordmann", "Kari", "Hansen", "Lise", "Berg"]) harIkke(ut, navn, `navnet ${navn}`);
-  har(ut, "fornavn=‹navn› etternavn=‹navn›\n");
-  har(ut, "?fornavn=‹navn›&etternavn=‹navn›");
 });
 
 test("navnefeltene bruker lineær tid på lange rekker med mellomrom", () => {
@@ -496,21 +482,10 @@ test("escape: bytes utenfor et nummer er uendret, også escape-kodene", () => {
 });
 
 // Klassesjekk: verdien etter et navnefelt uten anførselstegn. Én test per tilstand.
-test("navneverdi: alle forbokstaver, prosent-koding, æøå, hardt mellomrom og to mellomrom maskeres hele", () => {
-  const tekst = [
-    `ident=${FNR}`,
-    `Person(fornavn=Łukasz, etternavn=Šimkus)`,
-    `UPDATE P SET FORNAVN = 'Łucja';`,
-    `{"FORNAVN": "Żaneta"}`,
-    `GET /p?fornavn=%C3%98rjan&etternavn=%C3%85se HTTP/1.1`,
-    `Person(fornavn=Lorànt, etternavn=Nagy)`,
-    `  mellomnavn: Lorà`,
-    `Person(navn=Anne Marie Hansen)`,
-    `Person(fornavn=Ola  Nordmann, etternavn=O'Brien, mellomnavn=Kåre\tJon)`,
-    `Person(etternavn=Utropstegn!) navn=Per Punktum.`,
-  ].join("\n");
+test("navneverdi: alle forbokstaver og æøå i siterte verdier og YAML maskeres", () => {
+  const tekst = [`ident=${FNR}`, `UPDATE P SET FORNAVN = 'Łucja';`, `{"FORNAVN": "Żaneta"}`, `  mellomnavn: Lorà`, `  etternavn: Nordmann\u00a0`].join("\n");
   const ut = masker(tekst).stdout;
-  for (const navn of ["Łukasz", "Šimkus", "Łucja", "Żaneta", "%C3%98rjan", "%C3%85se", "Lorànt", "Nagy", "Lorà", "Marie", "Hansen", "Nordmann", "Brien", "Jon", "Utropstegn", "Punktum"]) harIkke(ut, navn, `navnet ${navn}`);
+  for (const navn of ["Łucja", "Żaneta", "Lorà", "Nordmann"]) harIkke(ut, navn, `navnet ${navn}`);
 });
 
 test("navneverdi: typer og kode etter et navnefelt står urørt", () => {
@@ -535,4 +510,22 @@ test("navn.txt: Ł, Š, Ž, Ő, gresk og kyrillisk følger store og små bokstav
   writeFileSync(join(hjem, "navn.txt"), "Šimon\nŁUKASZ\nИван\nŐrs\n");
   const ut = masker("šimon ŠIMON łukasz Łukasz иван ИВАН őrs ŐRS Šimonsen Иванов\n", { hjem }).stdout;
   lik(ut, "‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› ‹navn› Šimonsen Иванов\n");
+});
+
+// D6 (Rune, 27.11.2026): verdier uten anførselstegn maskeres ikke.
+test("verdier uten anførselstegn står urørt, og token og anførselstegn etter dem beholdes", () => {
+  const tekst = [
+    `Person(fornavn=Ola, etternavn=Nordmann)`,
+    `fornavn=Kari ${FNR}`,
+    `assertThat(s).contains("fornavn=Lise")`,
+  ].join("\n");
+  const ut = masker(tekst).stdout;
+  lik(ut.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), tekst.replace(FNR, "T"));
+});
+
+test("med store bokstaver i feltnavnet står formatstrenger og kode urørt, navn med punktum maskeres", () => {
+  const ut = masker(`${FNR}\nWHERE NAVN = '%s'\nconst val NAVN = "melosys-api"\nETTERNAVN = 'St.Clair'\n`).stdout;
+  har(ut, "WHERE NAVN = '%s'");
+  har(ut, `const val NAVN = "melosys-api"`);
+  harIkke(ut, "St.Clair");
 });

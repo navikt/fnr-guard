@@ -141,6 +141,32 @@ git show HEAD:testdata.json | fnr-guard masker
 ```
 
 - **Numre.** Gyldige fødsels- og D-numre blir et token. Et nummer med N-ID blir `‹fnr:N27›`, de andre `‹fnr:k` + 6 hex-tegn av HMAC-SHA256 med en lokal nøkkel + `›`. Samme nummer gir samme token hver gang, og uten nøkkelen kan ingen regne seg tilbake til nummeret. H- og T-numre vises. Kontrollsifrene sjekkes, så SHA-er og tidsstempler med 11 siffer står urørt.
+- **Skrivemåter.** Nummeret kan være delt i siffergrupper med opptil 6 skilletegn mellom hver gruppe (`ddddd-ddd....ddd`). Et skilletegn er en byte som ikke er en ASCII-bokstav, et siffer eller et linjeskift, og grensen telles i byte, som i søket etter skrivemåter med `LC_ALL=C grep`. Et nummer delt over to linjer maskeres ikke.
+- **Escape-koder.** Farger og andre terminal-koder (`grep --color=always`, `git diff --color-words`, `tput`) teller som ett skilletegn når maskeren leter etter numre, også når flere koder står etter hverandre. Kodene står igjen i utdata, bortsett fra inne i et nummer som maskeres. Et nummer inne i en kode (en OSC-lenke eller vindustittel) og et navn rett ved en fargekode maskeres ikke, så kjør kommandoer uten farger når en agent leser utskriften.
+- **Navn ved et nummer.** Har teksten minst ett maskert nummer, blir verdiene i feltene `fornavn`, `mellomnavn`, `etternavn`, `forkortetNavn`, `navn` og `adressenavn` til `‹navn›`. Feltnavnet må være skrevet som i PDL eller med bare store bokstaver (`FORNAVN`). Det gjelder JSON (også JSON inne i JSON), XML, YAML, tilordninger med anførselstegn (`fornavn = "Ola"`, `FORNAVN = 'Ola'`) og kall som `.fornavn("Ola")`. Verdier uten anførselstegn, som i Kotlin-`toString`, logfmt og URL-er (`fornavn=Ola`), maskeres ikke: der er `navn.txt` vernet. En YAML-verdi som ser ut som en type (`String`, `string;`, `String?`), og en verdi med liten forbokstav, `%` eller `$` etter et feltnavn med store bokstaver, står urørt.
+- **navn.txt.** Strengene i `~/.config/fnr-guard/navn.txt` (én per linje, `#` er kommentar) maskeres alltid, som hele ord. Store og små bokstaver er likt for alle bokstaver der begge formene har like mange byte i UTF-8 (latinske, greske og kyrilliske). Skriv bokstaver som İ, ß og gresk ς i begge former (`Strauß` og `Strauss`). Mellomrom i et navn treffer også flere mellomrom, tab og hardt mellomrom.
+- **Hele teksten først.** Maskeren leser alt før den skriver, opptil 50 MB, fordi navnefeltene trenger hele teksten. Over grensen maskeres resten linje for linje uten navnefeltene. `--linje` gjør det fra starten, for kommandoer som kjører i bakgrunnen. En linje deles aldri, og en linje over 50 MB gir feil.
+- **Bytes inn, bytes ut.** Alt utenfor et maskert nummer eller navn går uendret gjennom, også binære data, UTF-8 og escape-koder.
+- **Feil stenger.** Ved en feil avslutter maskeren med exit-kode 2. Uten `--linje` er ingenting skrevet ennå. Med `--linje` (eller over 50 MB) kan linjene før feilen være skrevet, maskert.
+
+`fnr-guard masker oppslag --til <fil>` | Bytter token tilbake til numrene og skriver dem til en fil med mode 600 |
+| `fnr-guard masker importer [--fra <fil>]` | Leser N-ID-er inn i hvelvet og skriver bare antall |
+
+Exit-kode 0 betyr ingen funn, 1 betyr funn (eller at config nettopp ble laget), og 2 betyr feil.
+
+## Slik virker det
+
+fnr-guard finner 11 siffer på rad, også med mellomrom, bindestrek eller punktum mellom de seks første og de fem siste. Den validerer numrene med en kopi av [@navikt/fnrvalidator](https://github.com/navikt/fnrvalidator) (`src/fnrvalidator.mjs`). Filnavn skannes også. PDF-er skannes når `pdftotext` er installert (`brew install poppler`).
+
+## Maskering for AI-agenter
+
+`fnr-guard masker` holder fødselsnumre og navn ute av det en AI-agent (Claude Code, opencode) leser. Den er laget for å stå bak en hook som sender filer og kommandoutskrift gjennom den.
+
+```sh
+git show HEAD:testdata.json | fnr-guard masker
+```
+
+- **Numre.** Gyldige fødsels- og D-numre blir et token. Et nummer med N-ID blir `‹fnr:N27›`, de andre `‹fnr:k` + 6 hex-tegn av HMAC-SHA256 med en lokal nøkkel + `›`. Samme nummer gir samme token hver gang, og uten nøkkelen kan ingen regne seg tilbake til nummeret. H- og T-numre vises. Kontrollsifrene sjekkes, så SHA-er og tidsstempler med 11 siffer står urørt.
 - **Skrivemåter.** Nummeret kan være delt i siffergrupper med opptil 6 skilletegn mellom hver gruppe (`ddddd-ddd....ddd`). Et skilletegn er alt annet enn en ASCII-bokstav, et siffer eller et linjeskift.
 - **Navn.** Har teksten minst ett maskert nummer, blir verdiene i PDL-feltene `fornavn`, `mellomnavn`, `etternavn`, `forkortetNavn`, `navn` og `adressenavn` til `‹navn›` (JSON, Kotlin, kall som `.fornavn("…")`, XML og YAML). Strengene i `~/.config/fnr-guard/navn.txt` (én per linje, `#` er kommentar) maskeres alltid, som hele ord og uavhengig av store og små bokstaver.
 - **Hele teksten først.** Maskeren leser alt før den skriver, opptil 50 MB, fordi navnefeltene trenger hele teksten. Over grensen maskeres resten linje for linje uten navnefeltene. `--linje` gjør det fra starten, for kommandoer som kjører i bakgrunnen.
@@ -151,7 +177,7 @@ git show HEAD:testdata.json | fnr-guard masker
 
 `fnr-guard masker importer` leser N-ID-er fra et JSON-objekt der nøklene er de første hex-tegnene av SHA-256 av nummeret (`{"<sha256-prefiks>": "N27"}`). Standard er `$TMPDIR/opencode/fnr-navn.json`. Kommandoen skriver bare antall.
 
-Nøkkelen (`nokkel`), hvelvet (`hvelv.tsv`) og `navn.txt` ligger i `~/.config/fnr-guard/` (mappe 700, filer 600). `FNR_GUARD_HJEM` overstyrer mappa. Hvelvet holder N-ID-ene og hvert nummer maskeren har gitt et token, så `oppslag` kan finne dem igjen. En AI-agent skal ikke få lese mappa.
+Nøkkelen (`nokkel`), hvelvet (`hvelv.tsv`) og `navn.txt` ligger i `~/.config/fnr-guard/`. Maskeren lager mappa med mode 700 og nøkkelen og hvelvet med mode 600. En mappe eller `navn.txt` du har laget selv, beholder sin mode. `FNR_GUARD_HJEM` overstyrer mappa. Hvelvet holder N-ID-ene og hvert nummer maskeren har gitt et token, så `oppslag` kan finne dem igjen. En AI-agent skal ikke få lese mappa.
 
 ## Utvikling
 
