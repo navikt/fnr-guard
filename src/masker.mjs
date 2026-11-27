@@ -3,7 +3,7 @@
 // `fnr-guard masker` leser stdin og skriver stdout. Gyldige fødsels- og
 // D-numre blir et stabilt token, ‹fnr:N27› for et nummer med N-ID og
 // ‹fnr:k1a2b3c› (HMAC med en lokal nøkkel) for de andre. H- og T-numre vises.
-// Når teksten har minst ett nummer eller token, blir verdiene i PDL-navnefeltene ‹navn›.
+// Når teksten har minst ett nummer (eller med --navnefelt), blir verdiene i PDL-navnefeltene ‹navn›.
 // Strengene i navn.txt maskeres alltid.
 //
 // Teksten behandles byte for byte (latin1), så binære data og UTF-8 går
@@ -32,9 +32,6 @@ const b = (s) => Buffer.from(s, "utf8").toString("latin1");
 const VENSTRE = b("‹");
 const HOYRE = b("›");
 const NAVN = b("‹navn›");
-// Et token maskeren selv har laget. Det teller som et nummer for navnelaget,
-// så tekst maskert med --linje kan maskeres på nytt med navnefeltene.
-const HAR_TOKEN = new RegExp(`${VENSTRE}fnr:(?:N\\d+|k[0-9a-f]{6,64})${HOYRE}`);
 
 const SIFFERGRUPPE = /[0-9]+/g;
 const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
@@ -405,7 +402,10 @@ function maskerNavneliste(tekst, navneliste) {
 
 // ---------- maskering ----------
 
-/** Masker en tekst i byte-form. Navnefeltene tas bare med `navnefelt` og når teksten har et nummer eller et token. */
+/**
+ * Masker en tekst i byte-form. Navnefeltene tas med når teksten har et nummer
+ * (`navnefelt: true`), alltid (`"alltid"`) eller aldri (`false`).
+ */
 export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null } = {}) {
   const funn = finnNumreMedEscape(tekst);
   let ut = tekst;
@@ -419,7 +419,7 @@ export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null 
     deler.push(tekst.slice(pos));
     ut = deler.join("");
   }
-  if (navnefelt && (funn.length > 0 || HAR_TOKEN.test(tekst))) ut = maskerNavnefelt(ut);
+  if (navnefelt === "alltid" || (navnefelt && funn.length > 0)) ut = maskerNavnefelt(ut);
   if (navneliste) ut = maskerNavneliste(ut, navneliste);
   return ut;
 }
@@ -461,7 +461,7 @@ function linjeMaskerer(skriv, hvelv, navneliste, maksLinje) {
  * skrives, så navnefeltene kan maskeres. Over grensen går resten linje for
  * linje uten navnefeltene, med en advarsel.
  */
-export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, maks = MAKS_BYTE, maksLinje = MAKS_BYTE, advar = () => {} } = {}) {
+export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, navnefelt = true, maks = MAKS_BYTE, maksLinje = MAKS_BYTE, advar = () => {} } = {}) {
   const hvelv = latHvelv(hjem);
   const navneliste = lesNavneliste(hjem);
   const skriv = (tekst) => {
@@ -486,7 +486,7 @@ export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, 
     }
   }
   if (linjer) linjer.ferdig();
-  else skriv(maskerTekst(Buffer.concat(buffer).toString("latin1"), hvelv, { navneliste }));
+  else skriv(maskerTekst(Buffer.concat(buffer).toString("latin1"), hvelv, { navnefelt, navneliste }));
   for (const a of hvelv.advarsler) advar(a);
 }
 
@@ -559,11 +559,12 @@ export function importer(fra, { hjem = hjemmappe() } = {}) {
 export const HJELP_MASKER = `fnr-guard masker: masker fødselsnumre, D-numre og navn i tekst til en AI-agent
 
 Bruk:
-  fnr-guard masker [--linje]                  stdin → stdout, numre blir ‹fnr:…›, navn ‹navn›
+  fnr-guard masker [--linje|--navnefelt]       stdin → stdout, numre blir ‹fnr:…›, navn ‹navn›
   fnr-guard masker oppslag --til <fil>        bytt token tilbake til numrene, skriv til <fil> (mode 600)
   fnr-guard masker importer [--fra <fil>]     les N-ID-er inn i hvelvet (standard: $TMPDIR/opencode/fnr-navn.json)
 
 --linje masker linje for linje uten navnefeltene (for kommandoer i bakgrunnen).
+--navnefelt masker navnefeltene også uten nummer (for utskrift fra --linje som leses).
 En linje deles aldri. En linje over 50 MB gir feil (exit 2).
 Hvelvet, nøkkelen og navn.txt ligger i ~/.config/fnr-guard (FNR_GUARD_HJEM overstyrer).
 Exit-kode: 0 = ok, 1 = ukjente token ved oppslag, 2 = feil.`;
@@ -611,11 +612,11 @@ export async function kjorMasker(args, { inn = process.stdin, ut = process.stdou
       ut.write(`importerte ${a.ny} nye N-ID-er, ${a.fantes} fantes fra før, ${a.konflikt} i konflikt, ${a.hoppetOver} hoppet over\n`);
       return a.konflikt > 0 ? 1 : 0;
     }
-    if (under !== undefined && under !== "--linje") {
+    if (under !== undefined && under !== "--linje" && under !== "--navnefelt") {
       melding(`ukjent valg «${under}»\n\n${HJELP_MASKER}`);
       return 2;
     }
-    await maskerStrom(inn, ut, { hjem, linje: under === "--linje", advar: melding });
+    await maskerStrom(inn, ut, { hjem, linje: under === "--linje", navnefelt: under === "--navnefelt" ? "alltid" : true, advar: melding });
     return 0;
   } catch (e) {
     melding(e.message);

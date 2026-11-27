@@ -23,7 +23,7 @@ Bruk:
   fnr-guard install [--force]      installer git-hooks i alle roots
   fnr-guard uninstall              fjern git-hooks fra alle roots
   fnr-guard status                 vis om hooken er aktiv og config er gyldig
-  fnr-guard masker [--linje]       masker fødselsnumre og navn fra stdin til stdout
+  fnr-guard masker [--linje|--navnefelt] masker fødselsnumre og navn fra stdin til stdout
   fnr-guard masker oppslag --til F bytt token tilbake til numrene, skriv til F (mode 600)
   fnr-guard masker importer        les N-ID-er inn i hvelvet (fnr-guard masker --help)
 

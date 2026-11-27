@@ -139,15 +139,20 @@ test("--linje masker numre og navn.txt linje for linje, uten navnefeltene", () =
   harIkke(ut, "Kari");
 });
 
-test("navnefeltene maskeres når teksten alt har et token, så utskrift fra --linje kan maskeres på nytt", () => {
+test("et token alene slår ikke på navnefeltene: tekst om token står urørt", () => {
+  const tekst = `Tokenet ‹fnr:N27› står for et nummer, for eksempel {"fornavn": "Ola"}\n`;
+  lik(masker(tekst).stdout, tekst);
+});
+
+test("--navnefelt maskerer navnefeltene uten nummer, så utskrift fra --linje kan maskeres på nytt", () => {
   const hjem = nyHjem();
   const rå = `{"fnr": "${FNR}", "fornavn": "Ola"}\n`;
   const linje = masker(rå, { hjem, args: ["--linje"] }).stdout;
   har(linje, `"fornavn": "Ola"`);
-  const igjen = masker(linje, { hjem }).stdout;
-  lik(igjen, masker(rå, { hjem }).stdout);
-  har(igjen, `"fornavn": "‹navn›"`);
-  lik(masker(`"‹fnr:N27›", "etternavn": "Berg"`, { hjem }).stdout, `"‹fnr:N27›", "etternavn": "‹navn›"`);
+  const r = masker(linje, { hjem, args: ["--navnefelt"] });
+  assert.equal(r.status, 0, "exit");
+  lik(r.stdout, masker(rå, { hjem }).stdout);
+  lik(masker(`{"etternavn": "Berg"}`, { hjem, args: ["--navnefelt"] }).stdout, `{"etternavn": "‹navn›"}`);
 });
 
 test("binære data og UTF-8 går byte for byte uendret gjennom", () => {
