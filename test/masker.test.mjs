@@ -246,3 +246,34 @@ test("over grensen maskeres resten linje for linje, med en advarsel", async () =
   har(tekst, `"fornavn": "Ola"`);
   assert.equal(advarsler.length, 1);
 });
+
+// ---------- fix-runde 1 ----------
+
+async function strom(deler, { hjem = nyHjem(), linje = true } = {}) {
+  const ut = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  await maskerStrom(Readable.from(deler.map((d) => Buffer.from(d))), mottak, { hjem, linje, advar: () => {} });
+  return Buffer.concat(ut).toString("utf8");
+}
+const MB = 1024 * 1024;
+
+test("en linje over 1 MB uten bokstaver deles ikke midt i et nummer", async () => {
+  const ut = await strom([",".repeat(MB + 100) + FNR.slice(0, 6), "-" + FNR.slice(6) + "\n"]);
+  harIkke(ut.replace(/[^0-9]/g, ""), FNR, "sifrene i utdata");
+  assert.match(ut, TOKEN);
+});
+
+test("en linje over 1 MB deles ikke midt i et navn fra navn.txt", async () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Kariq Nordmannq\n");
+  const ut = await strom(["a ".repeat(MB / 2 + 100) + "Kariq ", "Nordmannq b\n"], { hjem });
+  harIkke(ut, "Nordmannq");
+  har(ut, "‹navn› b");
+});
+
+test("fargekoder (ANSI) mellom siffergruppene hindrer ikke maskering", () => {
+  const f = FNR;
+  const farget = `\x1b[01;31m\x1b[K${f.slice(0, 4)}\x1b[m\x1b[K${f.slice(4)}\n`;
+  const ut = masker(farget).stdout;
+  harIkke(ut.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[^0-9]/g, ""), f, "sifrene i utdata");
+});

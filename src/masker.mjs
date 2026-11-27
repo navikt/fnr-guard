@@ -8,7 +8,8 @@
 //
 // Teksten behandles byte for byte (latin1), så binære data og UTF-8 går
 // uendret gjennom. Et skilletegn er en byte som ikke er en ASCII-bokstav, et
-// siffer eller linjeskift, som i søket etter skrivemåter i omskrivingene.
+// siffer eller linjeskift. Søket etter skrivemåter i omskrivingene
+// (`LC_ALL=C grep -aoE`) leste også linje for linje og telte byte.
 //
 // Hvelvet (hvelv.tsv) holder N-ID-ene fra `masker importer` (som sha256-prefiks,
 // uten nummer) og hvert nummer maskeren har gitt et token, slik at
@@ -23,6 +24,7 @@ import { blokkertType, masker as stjerner } from "./kjerne.mjs";
 
 export const MAKS_BYTE = 50 * 1024 * 1024;
 const MAKS_LINJE = 1024 * 1024;
+const MAKS_LINJE_UTEN_KUTT = 16 * MAKS_LINJE;
 const MAKS_SKILLETEGN = 6;
 
 export const hjemmappe = (env = process.env) => env.FNR_GUARD_HJEM || join(homedir(), ".config", "fnr-guard");
@@ -35,6 +37,34 @@ const NAVN = b("‹navn›");
 
 const SIFFERGRUPPE = /[0-9]+/g;
 const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
+// Fargekoder (`grep --color=always`) har bokstaver, men regnes ikke med i mellomrommet.
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const MAKS_MELLOM_MED_ANSI = 64;
+
+function henger(mellom) {
+  if (mellom.length <= MAKS_SKILLETEGN && BARE_SKILLETEGN.test(mellom)) return true;
+  if (!mellom.includes("\x1b")) return false;
+  const uten = mellom.replace(ANSI, "");
+  return uten.length <= MAKS_SKILLETEGN && (uten === "" || BARE_SKILLETEGN.test(uten));
+}
+
+/** Siffergruppene i teksten, samlet i kjeder der hver gruppe kan høre til samme nummer. */
+function* kjeder(tekst) {
+  let kjede = [];
+  for (const m of tekst.matchAll(SIFFERGRUPPE)) {
+    const gruppe = { start: m.index, slutt: m.index + m[0].length, siffer: m[0] };
+    const forrige = kjede.at(-1);
+    if (forrige) {
+      const lengde = gruppe.start - forrige.slutt;
+      if (lengde > MAKS_MELLOM_MED_ANSI || !henger(tekst.slice(forrige.slutt, gruppe.start))) {
+        yield kjede;
+        kjede = [];
+      }
+    }
+    kjede.push(gruppe);
+  }
+  if (kjede.length > 0) yield kjede;
+}
 
 /**
  * Alle fødsels- og D-numre i teksten som { start, slutt, nummer }. Et nummer
@@ -43,8 +73,7 @@ const BARE_SKILLETEGN = /^[^0-9a-zA-Z\r\n]+$/;
  */
 export function finnNumre(tekst) {
   const funn = [];
-  let kjede = [];
-  const sjekkKjede = () => {
+  for (const kjede of kjeder(tekst)) {
     let i = 0;
     while (i < kjede.length) {
       let siffer = "";
@@ -55,19 +84,22 @@ export function finnNumre(tekst) {
         i = j;
       } else i++;
     }
-    kjede = [];
-  };
-  for (const m of tekst.matchAll(SIFFERGRUPPE)) {
-    const gruppe = { start: m.index, slutt: m.index + m[0].length, siffer: m[0] };
-    const forrige = kjede.at(-1);
-    if (forrige) {
-      const mellom = gruppe.start - forrige.slutt;
-      if (mellom > MAKS_SKILLETEGN || !BARE_SKILLETEGN.test(tekst.slice(forrige.slutt, gruppe.start))) sjekkKjede();
-    }
-    kjede.push(gruppe);
   }
-  sjekkKjede();
   return funn;
+}
+
+/**
+ * Siste sted en lang linje kan deles uten å dele et mulig nummer eller et navn
+ * fra navn.txt, eller 0 hvis det ikke finnes.
+ */
+function trygtKutt(tekst, navneliste) {
+  const spenn = [];
+  for (const kjede of kjeder(tekst)) spenn.push([kjede[0].start, kjede.at(-1).slutt + MAKS_MELLOM_MED_ANSI]);
+  if (navneliste) for (const m of tekst.matchAll(navneliste)) spenn.push([m.index, m.index + m[0].length]);
+  let kutt = tekst.length - (navneliste?.lengste ?? 0);
+  spenn.sort((x, y) => y[0] - x[0]);
+  for (const [start, slutt] of spenn) if (start < kutt && kutt < slutt) kutt = start;
+  return Math.max(kutt, 0);
 }
 
 // ---------- hvelvet ----------
@@ -240,8 +272,10 @@ export function lesNavneliste(hjem = hjemmappe()) {
     for (const v of [navn, navn.toLowerCase(), navn.toUpperCase(), storForbokstav(navn)]) varianter.add(b(v));
   }
   if (varianter.size === 0) return null;
-  const alternativer = [...varianter].sort((x, y) => y.length - x.length).map(escape).join("|");
-  return new RegExp(`${FOR}(?:${alternativer})${ETTER}`, "gi");
+  const sortert = [...varianter].sort((x, y) => y.length - x.length);
+  const regex = new RegExp(`${FOR}(?:${sortert.map(escape).join("|")})${ETTER}`, "gi");
+  regex.lengste = sortert[0].length;
+  return regex;
 }
 
 // ---------- maskering ----------
@@ -278,12 +312,13 @@ function linjeMaskerer(skriv, hvelv, navneliste) {
         rest = rest.slice(slutt + 1);
       }
       if (rest.length > MAKS_LINJE) {
-        // Del en svært lang linje etter et ord, så ingen siffergruppe deles.
-        let kutt = rest.length - 1;
-        while (kutt > 0 && !(/[A-Za-z]/.test(rest[kutt]) && !/[A-Za-z0-9]/.test(rest[kutt + 1] ?? "a"))) kutt--;
-        const del = kutt > 0 ? kutt + 1 : rest.length;
-        masker(rest.slice(0, del));
-        rest = rest.slice(del);
+        const kutt = trygtKutt(rest, navneliste);
+        if (kutt > 0) {
+          masker(rest.slice(0, kutt));
+          rest = rest.slice(kutt);
+        } else if (rest.length > MAKS_LINJE_UTEN_KUTT) {
+          throw new Error(`en linje over ${MAKS_LINJE_UTEN_KUTT / 1024 / 1024} MB uten et sted den kan deles`);
+        }
       }
     },
     ferdig() {
