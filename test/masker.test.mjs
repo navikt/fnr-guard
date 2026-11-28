@@ -269,14 +269,34 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
   statSync(hjem);
 });
 
-test("en feilmelding som siterer argumentet, viser ikke et nummer delt av en escape-kode", () => {
-  for (const kode of ["\x1b[0m", "\x1b[m", "\x1b[31m"]) {
-    const delt = FNR.slice(0, 6) + kode + FNR.slice(6);
-    for (const args of [[delt], ["--linje", delt], ["importer", delt]]) {
-      const r = spawnSync(process.execPath, [BIN, "masker", ...args], { input: "", encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+test("en feilmelding som siterer argumentet, viser ikke et nummer i eller rundt en escape-kode", () => {
+  const ESC = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[78=>@-Z\\^_]/g;
+  // Sifrene i stderr, både med og uten escape-kodene: et nummer delt av en kode
+  // vises bare uten koden, et nummer inne i en kode bare med den.
+  const sifre = (s) => [s.replace(/[^0-9]/g, ""), s.replace(ESC, "").replace(/[^0-9]/g, "")].join(" ");
+  const former = (n) => {
+    const [a, b] = [n.slice(0, 6), n.slice(6)];
+    return [
+      ...["\x1b[0m", "\x1b[m", "\x1b[31m", "\x1b[K", "\x1b[?25h", "\x1b7", "\x1b(0", "\x1b]8;;https://x\x07"].map((k) => a + k + b),
+      `\x1b]8;;https://x/${a}/${b}\x07lenke\x1b]8;;\x07`,
+      `\x1b]8;;https://x/${a}:${b}\x1b\\lenke\x1b]8;;\x1b\\`,
+      `\x1b[${a};${b}m`,
+    ];
+  };
+  const kjor = (args) => spawnSync(process.execPath, [BIN, "masker", ...args], { input: "", encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+  for (const form of former(FNR)) {
+    for (const args of [[form], ["--linje", form], ["importer", form]]) {
+      const r = kjor(args);
       assert.equal(r.status, 2, args.length);
-      harIkke(r.stderr.replace(/\x1b\[[0-9;]*m/g, "").replace(/[^0-9]/g, ""), FNR, `stderr ${args.length} ${JSON.stringify(kode)}`);
+      harIkke(sifre(r.stderr), FNR, `stderr ${args.length} ${JSON.stringify(form.replace(/[0-9]/g, "d"))}`);
     }
+  }
+  // To numre i samme melding.
+  const [f1, f2] = [former(FNR), former(FNR2)];
+  for (let i = 0; i < f1.length; i++) {
+    const r = kjor(["--linje", f1[i], f2[i]]);
+    assert.equal(r.status, 2);
+    for (const n of [FNR, FNR2]) harIkke(sifre(r.stderr), n, `to numre ${i}`);
   }
 });
 

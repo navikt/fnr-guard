@@ -580,10 +580,11 @@ const ER_HJELP = (a) => a === "--help" || a === "-h" || a === "help";
 
 const ULOVLIG_MAL = /^(\/dev|\/proc)(\/|$)/;
 
-/** Feilmeldinger kan sitere input: skjul alt som ligner et identnummer. */
+/** Feilmeldinger kan sitere input: skjul alt som ligner et identnummer, også inne i en escape-kode. */
 function skjulNumre(tekst) {
   let ut = stjerner(String(tekst));
-  for (const f of finnNumreMedEscape(ut).reverse()) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
+  // Stjernene er like lange som treffet, så posisjonene står fast og rekkefølgen er likegyldig.
+  for (const f of [...finnNumre(ut), ...finnNumreMedEscape(ut)]) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
   return ut;
 }
 
