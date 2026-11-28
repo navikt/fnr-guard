@@ -233,7 +233,7 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
   writeFileSync(join(tmp, "opencode", "fnr-navn.json"), "{}");
   const kjor = (args, input = "") =>
     spawnSync(process.execPath, [BIN, "masker", ...args], { input, cwd: tmp, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem, TMPDIR: tmp } });
-  for (const args of [["importer", "--help"], ["importer", "-h"], ["oppslag", "--help"], ["oppslag", "-h"]]) {
+  for (const args of [["importer", "--help"], ["importer", "-h"], ["importer", "help"], ["oppslag", "--help"], ["oppslag", "-h"], ["oppslag", "help"]]) {
     const r = kjor(args);
     assert.equal(r.status, 0, args.join(" "));
     har(r.stdout, "fnr-guard masker importer [--fra <fil>]");
