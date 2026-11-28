@@ -583,7 +583,7 @@ const ULOVLIG_MAL = /^(\/dev|\/proc)(\/|$)/;
 /** Feilmeldinger kan sitere input: skjul alt som ligner et identnummer. */
 function skjulNumre(tekst) {
   let ut = stjerner(String(tekst));
-  for (const f of finnNumre(ut).reverse()) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
+  for (const f of finnNumreMedEscape(ut).reverse()) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
   return ut;
 }
 

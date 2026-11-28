@@ -246,6 +246,8 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
     ["importer", "--fra", fra, "x"],
     ["importer", "x"],
     ["importer", "--fra", fra, "--help"],
+    ["oppslag", "--help", "--til", til],
+    ["importer", "-h", "--fra", fra],
     ["importer", "--fra", "--help"],
     ["importer", "--til", fra],
     ["oppslag", "--fra", til],
@@ -260,6 +262,21 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
     assert.throws(() => statSync(til), args.join(" "));
     assert.throws(() => statSync(join(tmp, "-")), args.join(" "));
     assert.throws(() => statSync(hjem), args.join(" "));
+  }
+  // Uten argumenter leser importer standardfila.
+  const r = kjor(["importer"]);
+  assert.equal(r.status, 0, skjul(r.stderr));
+  statSync(hjem);
+});
+
+test("en feilmelding som siterer argumentet, viser ikke et nummer delt av en escape-kode", () => {
+  for (const kode of ["\x1b[0m", "\x1b[m", "\x1b[31m"]) {
+    const delt = FNR.slice(0, 6) + kode + FNR.slice(6);
+    for (const args of [[delt], ["--linje", delt], ["importer", delt]]) {
+      const r = spawnSync(process.execPath, [BIN, "masker", ...args], { input: "", encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+      assert.equal(r.status, 2, args.length);
+      harIkke(r.stderr.replace(/\x1b\[[0-9;]*m/g, "").replace(/[^0-9]/g, ""), FNR, `stderr ${args.length} ${JSON.stringify(kode)}`);
+    }
   }
 });
 
