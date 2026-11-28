@@ -25,7 +25,7 @@ Bruk:
   fnr-guard status                 vis om hooken er aktiv og config er gyldig
   fnr-guard masker [--linje|--navnefelt] masker fødselsnumre og navn fra stdin til stdout
   fnr-guard masker oppslag --til F bytt token tilbake til numrene, skriv til F (mode 600)
-  fnr-guard masker importer        les N-ID-er inn i hvelvet (fnr-guard masker --help)
+  fnr-guard masker importer [--fra F] les N-ID-er inn i hvelvet (mer i fnr-guard masker --help)
 
 Exit-kode: 0 = ingen funn, 1 = funn, 2 = feil.
 Dokumentasjon: https://github.com/navikt/fnr-guard`;

@@ -569,10 +569,14 @@ En linje deles aldri. En linje over 50 MB gir feil (exit 2).
 Hvelvet, nøkkelen og navn.txt ligger i ~/.config/fnr-guard (FNR_GUARD_HJEM overstyrer).
 Exit-kode: 0 = ok, 1 = ukjente token ved oppslag, 2 = feil.`;
 
-function verdi(args, flagg) {
-  const i = args.indexOf(flagg);
-  return i >= 0 ? args[i + 1] : undefined;
+/** Ingen argumenter, eller nøyaktig `flagg <verdi>`. Alt annet er feil. */
+function bareFlagg(args, flagg) {
+  if (args.length === 0) return { ok: true };
+  if (args.length === 2 && args[0] === flagg && !args[1].startsWith("-")) return { ok: true, verdi: args[1] };
+  return { ok: false };
 }
+
+const ER_HJELP = (a) => a === "--help" || a === "-h" || a === "help";
 
 const ULOVLIG_MAL = /^(\/dev|\/proc)(\/|$)/;
 
@@ -592,14 +596,14 @@ export async function kjorMasker(args, { inn = process.stdin, ut = process.stdou
   });
   try {
     const [under, ...rest] = args;
-    if (under === "--help" || under === "-h" || under === "help") {
+    if (ER_HJELP(under) || ((under === "oppslag" || under === "importer") && rest.length === 1 && ER_HJELP(rest[0]))) {
       ut.write(HJELP_MASKER + "\n");
       return 0;
     }
     if (under === "oppslag") {
-      const til = verdi(rest, "--til");
-      if (!til || til === "-" || til.startsWith("--") || ULOVLIG_MAL.test(resolve(til))) {
-        melding("oppslag krever --til <fil>, og skriver aldri til stdout");
+      const { verdi: til } = bareFlagg(rest, "--til");
+      if (!til || ULOVLIG_MAL.test(resolve(til))) {
+        melding(`oppslag krever --til <fil> og ingenting annet, og skriver aldri til stdout\n\n${HJELP_MASKER}`);
         return 2;
       }
       const r = await oppslag(inn, til, { hjem });
@@ -607,8 +611,12 @@ export async function kjorMasker(args, { inn = process.stdin, ut = process.stdou
       return r.ukjente > 0 ? 1 : 0;
     }
     if (under === "importer") {
-      const fra = verdi(rest, "--fra") ?? STANDARD_IMPORT();
-      const a = importer(fra, { hjem });
+      const { ok, verdi: fra } = bareFlagg(rest, "--fra");
+      if (!ok) {
+        melding(`importer tar bare --fra <fil>, fikk «${rest.join(" ")}»\n\n${HJELP_MASKER}`);
+        return 2;
+      }
+      const a = importer(fra ?? STANDARD_IMPORT(), { hjem });
       ut.write(`importerte ${a.ny} nye N-ID-er, ${a.fantes} fantes fra før, ${a.konflikt} i konflikt, ${a.hoppetOver} hoppet over\n`);
       return a.konflikt > 0 ? 1 : 0;
     }

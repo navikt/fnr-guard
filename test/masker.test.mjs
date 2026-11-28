@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -223,6 +223,44 @@ test("importer av ugyldig JSON siterer ikke innholdet", () => {
   const r = spawnSync(process.execPath, [BIN, "masker", "importer", "--fra", fra], { encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem } });
   assert.equal(r.status, 2);
   harIkke(r.stderr.replace(/[^0-9]/g, ""), FNR, "stderr");
+});
+
+test("importer og oppslag viser hjelp for --help og avviser andre argumenter uten å røre hvelvet", () => {
+  const hjem = join(nyHjem(), "hjem");
+  // En gyldig standardfil: faller importer tilbake til den, lages hvelvet.
+  const tmp = nyHjem();
+  mkdirSync(join(tmp, "opencode"));
+  writeFileSync(join(tmp, "opencode", "fnr-navn.json"), "{}");
+  const kjor = (args, input = "") =>
+    spawnSync(process.execPath, [BIN, "masker", ...args], { input, cwd: tmp, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem, TMPDIR: tmp } });
+  for (const args of [["importer", "--help"], ["importer", "-h"], ["oppslag", "--help"], ["oppslag", "-h"]]) {
+    const r = kjor(args);
+    assert.equal(r.status, 0, args.join(" "));
+    har(r.stdout, "fnr-guard masker importer [--fra <fil>]");
+  }
+  const fra = join(nyHjem(), "navn.json");
+  writeFileSync(fra, "{}");
+  const til = join(nyHjem(), "ut");
+  for (const args of [
+    ["importer", "--fra"],
+    ["importer", "--fra", fra, "x"],
+    ["importer", "x"],
+    ["importer", "--fra", fra, "--help"],
+    ["importer", "--fra", "--help"],
+    ["importer", "--til", fra],
+    ["oppslag", "--fra", til],
+    ["oppslag", "--til", til, "x"],
+    ["oppslag", "x", "--til", til],
+    ["oppslag", "--til", "-"],
+  ]) {
+    const r = kjor(args, `${FNR}\n`);
+    assert.equal(r.status, 2, args.join(" "));
+    lik(r.stdout, "");
+    harIkke(r.stderr, FNR, "stderr");
+    assert.throws(() => statSync(til), args.join(" "));
+    assert.throws(() => statSync(join(tmp, "-")), args.join(" "));
+    assert.throws(() => statSync(hjem), args.join(" "));
+  }
 });
 
 function oppslag(input, args, hjem) {
