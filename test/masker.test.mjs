@@ -233,10 +233,11 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
   writeFileSync(join(tmp, "opencode", "fnr-navn.json"), "{}");
   const kjor = (args, input = "") =>
     spawnSync(process.execPath, [BIN, "masker", ...args], { input, cwd: tmp, encoding: "utf8", env: { ...process.env, FNR_GUARD_HJEM: hjem, TMPDIR: tmp } });
-  for (const args of [["importer", "--help"], ["importer", "-h"], ["importer", "help"], ["oppslag", "--help"], ["oppslag", "-h"], ["oppslag", "help"]]) {
+  for (const args of [["--help"], ["-h"], ["help"], ["importer", "--help"], ["importer", "-h"], ["importer", "help"], ["oppslag", "--help"], ["oppslag", "-h"], ["oppslag", "help"]]) {
     const r = kjor(args);
     assert.equal(r.status, 0, args.join(" "));
     har(r.stdout, "fnr-guard masker importer [--fra <fil>]");
+    assert.throws(() => statSync(hjem), args.join(" "));
   }
   const fra = join(nyHjem(), "navn.json");
   writeFileSync(fra, "{}");
@@ -254,6 +255,12 @@ test("importer og oppslag viser hjelp for --help og avviser andre argumenter ute
     ["oppslag", "--til", til, "x"],
     ["oppslag", "x", "--til", til],
     ["oppslag", "--til", "-"],
+    // Bare --help, -h og help er hjelp.
+    ["importer", "hjelp"],
+    ["oppslag", "hello"],
+    ["importer", "h"],
+    ["oppslag", "--h"],
+    ["importer", "-help"],
   ]) {
     const r = kjor(args, `${FNR}\n`);
     assert.equal(r.status, 2, args.join(" "));
