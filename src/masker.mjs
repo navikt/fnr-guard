@@ -103,17 +103,13 @@ function finnNumreMedEscape(tekst) {
   return samlet;
 }
 
-const MAKS_TVETYDIGE = 6;
-// De to første sifrene i et nummer er en dag: 01–31, eller 41–71 for et D-nummer.
-const KAN_BEGYNNE = (a, b) => { const dag = a * 10 + b; return (dag >= 1 && dag <= 31) || (dag >= 41 && dag <= 71); };
+const MAKS_TVETYDIGE = 10;
 
 /**
  * Kjedene som kan ha et nummer med en tvetydig kode i, som { fra, til, koder } i teksten.
  * De finnes i den rauseste tolkningen, der hver kode er ett skilletegn (koder rett etter
  * hverandre ett til sammen) pluss sifferet sitt. Hver kjede i en annen tolkning ligger inne
- * i en slik kjede, med like mange eller færre siffer i samme rekkefølge. En kjede med under
- * 11 siffer, eller uten et par av siffer (ikke nødvendigvis ved siden av hverandre) som kan
- * begynne en dag, kan derfor ikke ha et nummer. Det holder en spinner med ESC 7 og ESC 8 ute.
+ * i en slik kjede, med færre siffer, så en kjede med under 11 siffer kan ikke ha et nummer.
  */
 function* tvetydigeKjeder(tekst, koder) {
   const deler = [];
@@ -150,7 +146,7 @@ function* tvetydigeKjeder(tekst, koder) {
     return tStart + (i - kStart) + (slutt ? 1 : 0);
   };
   for (const kjede of kjeder(deler.join(""))) {
-    if (kjede.reduce((n, g) => n + g.siffer.length, 0) < 11 || !kanHaDag(kjede)) continue;
+    if (kjede.reduce((n, g) => n + g.siffer.length, 0) < 11) continue;
     const fra = tilTekst(kjede[0].start, false);
     const til = tilTekst(kjede.at(-1).slutt - 1, true);
     const iKjeden = [];
@@ -162,36 +158,12 @@ function* tvetydigeKjeder(tekst, koder) {
   }
 }
 
-function kanHaDag(kjede) {
-  const sett = new Set();
-  for (const g of kjede)
-    for (const t of g.siffer) {
-      const d = t.charCodeAt(0) - 48;
-      for (const a of sett) if (KAN_BEGYNNE(a, d)) return true;
-      sett.add(d);
-    }
-  return false;
-}
-
-/**
- * Søker hver kombinasjon av tolkninger av de tvetydige kodene i kjeden. Med flere enn
- * MAKS_TVETYDIGE blir hele kjeden ett treff uten nummer (‹fnr:?›): ingenting lekker, og
- * tiden holder seg lineær.
- */
+/** Søker hver kombinasjon av tolkninger av de tvetydige kodene i kjeden. */
 function søkKjede(tekst, koder, kjede) {
+  if (kjede.koder.length > MAKS_TVETYDIGE) throw new Error(`over ${MAKS_TVETYDIGE} tvetydige escape-koder ved et mulig nummer`);
   const { fra, til } = kjede;
-  if (kjede.koder.length > MAKS_TVETYDIGE) return [{ start: fra, slutt: til, nummer: null }];
   const utsnitt = tekst.slice(fra, til);
-  // Kodene ligger sortert: finn den første som begynner i kjeden.
-  let lav = 0;
-  let hoy = koder.length;
-  while (lav < hoy) {
-    const midt = (lav + hoy) >> 1;
-    if (koder[midt].start < fra) lav = midt + 1;
-    else hoy = midt;
-  }
-  const iUtsnitt = [];
-  for (let i = lav; i < koder.length && koder[i].slutt <= til; i++) iUtsnitt.push(koder[i]);
+  const iUtsnitt = koder.filter((k) => k.start >= fra && k.slutt <= til);
   const funn = [];
   for (let maske = 0; maske < 1 << kjede.koder.length; maske++) {
     // En kode med biten satt står igjen som tekst: ESC er et skilletegn og sifferet hører til nummeret.
@@ -525,7 +497,7 @@ export function maskerTekst(tekst, hvelv, { navnefelt = true, navneliste = null 
     const deler = [];
     let pos = 0;
     for (const f of funn) {
-      deler.push(tekst.slice(pos, f.start), `${VENSTRE}fnr:${f.nummer ? hvelv.tokenId(f.nummer) : "?"}${HOYRE}`);
+      deler.push(tekst.slice(pos, f.start), `${VENSTRE}fnr:${hvelv.tokenId(f.nummer)}${HOYRE}`);
       pos = f.slutt;
     }
     deler.push(tekst.slice(pos));
