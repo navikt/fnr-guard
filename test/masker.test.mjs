@@ -699,7 +699,7 @@ test("en annen skrivefeil enn EPIPE gir exit 2, EPIPE gir 0", async () => {
   const feil = { write: (s) => meldinger.push(s) };
   const kjør = (kode, senere) => kjorMasker([], { inn: Readable.from([Buffer.from("hei\n")]), ut: feilende(kode, senere), feil, env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
   assert.equal(await kjør("ENOSPC"), 2);
-  assert.equal(await kjør("ENOSPC", true), 2, "en skrivefeil som kommer etter at maskeringen er ferdig");
+  assert.equal(await kjør("ENOSPC", true), 2, "en skrivefeil som kommer etter det siste write-kallet");
   assert.ok(meldinger.some((m) => m.includes("ENOSPC")), "meldingen om skrivefeilen");
   assert.equal(await kjør("EPIPE"), 0);
 });
@@ -800,4 +800,20 @@ test("--linje: ingenting fra en bit med en for lang linje skrives før feilen", 
   const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
   await assert.rejects(maskerStrom(Readable.from(["ok\n", "kort\n" + "a".repeat(1001) + "\n"].map((d) => Buffer.from(d))), mottak, { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} }), /over/);
   lik(Buffer.concat(ut).toString("latin1"), "ok\n");
+});
+
+test("--linje: en mottaker som feiler mens maskeren venter på drain, henger ikke", async () => {
+  const mottak = new Writable({ highWaterMark: 1, write: () => {} });
+  mottak.on("error", () => {});
+  setTimeout(() => mottak.destroy(Object.assign(new Error("EIO"), { code: "EIO" })), 50);
+  const deler = [Buffer.from("a\n"), Buffer.from("b\n")];
+  const tidsfrist = new Promise((_, avvis) => setTimeout(() => avvis(new Error("maskeren hang")), 2000).unref());
+  await Promise.race([maskerStrom(deler, mottak, { hjem: nyHjem(), linje: true, advar: () => {} }), tidsfrist]);
+});
+
+test("over grensen venter også linje-for-linje-delen på en treg mottaker", async () => {
+  const mottak = new Writable({ highWaterMark: 1024, write: (_c, _e, cb) => setImmediate(cb) });
+  const deler = Array.from({ length: 200 }, () => Buffer.from("x".repeat(4095) + "\n"));
+  await maskerStrom(deler, mottak, { hjem: nyHjem(), maks: 8192, advar: () => {} });
+  assert.ok(mottak.writableLength <= 4 * 4096, `mottakeren hadde ${mottak.writableLength} byte i kø`);
 });
