@@ -780,3 +780,24 @@ test("navn.txt: en stor bokstav med et annet antall byte enn den lille (ẞ → 
   // Og motsatt vei: Ⱥ har to byte, ⱥ tre.
   lik(masker("ȺȺȺ Kari Nordmann\n", { hjem }).stdout, "ȺȺȺ ‹navn› Nordmann\n");
 });
+
+test("--linje: lengden nullstilles ved hvert linjeskift, også inne i samme bit", async () => {
+  const ut = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  await maskerStrom(Readable.from(["a".repeat(15), "b\n" + "c".repeat(18) + "\n"].map((d) => Buffer.from(d))), mottak, { hjem: nyHjem(), linje: true, maksLinje: 20, advar: () => {} });
+  lik(Buffer.concat(ut).toString("latin1"), "a".repeat(15) + "b\n" + "c".repeat(18) + "\n");
+});
+
+test("--linje: en siste linje uten linjeskift over grensen gir feil og skrives ikke", async () => {
+  const ut = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  await assert.rejects(maskerStrom(Readable.from(["ok\n", "a".repeat(600), "a".repeat(401)].map((d) => Buffer.from(d))), mottak, { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} }), /over/);
+  lik(Buffer.concat(ut).toString("latin1"), "ok\n");
+});
+
+test("--linje: ingenting fra en bit med en for lang linje skrives før feilen", async () => {
+  const ut = [];
+  const mottak = new Writable({ write: (c, _e, cb) => (ut.push(c), cb()) });
+  await assert.rejects(maskerStrom(Readable.from(["ok\n", "kort\n" + "a".repeat(1001) + "\n"].map((d) => Buffer.from(d))), mottak, { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} }), /over/);
+  lik(Buffer.concat(ut).toString("latin1"), "ok\n");
+});
