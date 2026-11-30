@@ -83,15 +83,16 @@ export function finnNumre(tekst) {
  * Numrene i teksten når den kan ha escape-koder. Numrene finnes i en kopi der
  * hver escape-kode er ett skilletegn, og posisjonene regnes tilbake til teksten,
  * så alt utenfor et nummer står uendret. En kode som slutter på et siffer
- * (ESC 7, ESC ( 0) kan også være en løs ESC foran et nummer: da søkes det i
- * begge tolkninger, og alle treff maskeres.
+ * (ESC 7, ESC ( 0) kan også være en løs ESC foran et siffer i nummeret. I hver
+ * kjede som kan ha et nummer med slike koder, søkes hver kombinasjon av
+ * tolkninger. Alle treff maskeres.
  */
 function finnNumreMedEscape(tekst) {
   if (!tekst.includes("\x1b")) return finnNumre(tekst);
   const koder = [...tekst.matchAll(ESCAPE)].map((m) => ({ start: m.index, slutt: m.index + m[0].length, siffer: /[0-9]$/.test(m[0]) }));
   if (koder.length === 0) return finnNumre(tekst);
-  const funn = finnIKopi(tekst, koder);
-  if (koder.some((k) => k.siffer)) funn.push(...finnIKopi(tekst, koder.filter((k) => !k.siffer)));
+  const funn = kopi(tekst, koder).numre();
+  if (koder.some((k) => k.siffer)) for (const kjede of tvetydigeKjeder(tekst, koder)) funn.push(...søkKjede(tekst, koder, kjede));
   funn.sort((x, y) => x.start - y.start);
   const samlet = [];
   for (const f of funn) {
@@ -102,7 +103,79 @@ function finnNumreMedEscape(tekst) {
   return samlet;
 }
 
-function finnIKopi(tekst, koder) {
+const MAKS_TVETYDIGE = 10;
+
+/**
+ * Kjedene som kan ha et nummer med en tvetydig kode i, som { fra, til, koder } i teksten.
+ * De finnes i den rauseste tolkningen, der hver kode er ett skilletegn (koder rett etter
+ * hverandre ett til sammen) pluss sifferet sitt. Hver kjede i en annen tolkning ligger inne
+ * i en slik kjede, med færre siffer, så en kjede med under 11 siffer kan ikke ha et nummer.
+ */
+function* tvetydigeKjeder(tekst, koder) {
+  const deler = [];
+  const fraTekst = []; // for hver del: [start i kopien, start i teksten, slutt i teksten, kodeindeks eller -1]
+  let lengde = 0;
+  let pos = 0;
+  let sisteVarKode = false;
+  const legg = (del, start, slutt, kode) => {
+    deler.push(del);
+    fraTekst.push([lengde, start, slutt, kode]);
+    lengde += del.length;
+  };
+  koder.forEach((k, i) => {
+    if (k.start > pos) legg(tekst.slice(pos, k.start), pos, k.start, -1);
+    if (!(sisteVarKode && k.start === pos)) legg("\x00", k.start, k.slutt, i);
+    if (k.siffer) legg(tekst[k.slutt - 1], k.start, k.slutt, i);
+    sisteVarKode = !k.siffer;
+    pos = k.slutt;
+  });
+  if (pos < tekst.length) legg(tekst.slice(pos), pos, tekst.length, -1);
+  const finn = (i) => {
+    let lav = 0;
+    let hoy = fraTekst.length - 1;
+    while (lav < hoy) {
+      const midt = (lav + hoy + 1) >> 1;
+      if (fraTekst[midt][0] <= i) lav = midt;
+      else hoy = midt - 1;
+    }
+    return lav;
+  };
+  const tilTekst = (i, slutt) => {
+    const [kStart, tStart, tSlutt, kode] = fraTekst[finn(i)];
+    if (kode >= 0) return slutt ? tSlutt : tStart;
+    return tStart + (i - kStart) + (slutt ? 1 : 0);
+  };
+  for (const kjede of kjeder(deler.join(""))) {
+    if (kjede.reduce((n, g) => n + g.siffer.length, 0) < 11) continue;
+    const fra = tilTekst(kjede[0].start, false);
+    const til = tilTekst(kjede.at(-1).slutt - 1, true);
+    const iKjeden = [];
+    for (let d = finn(kjede[0].start); d <= finn(kjede.at(-1).slutt - 1); d++) {
+      const kode = fraTekst[d][3];
+      if (kode >= 0 && koder[kode].siffer && iKjeden.at(-1) !== kode) iKjeden.push(kode);
+    }
+    if (iKjeden.length > 0) yield { fra, til, koder: iKjeden };
+  }
+}
+
+/** Søker hver kombinasjon av tolkninger av de tvetydige kodene i kjeden. */
+function søkKjede(tekst, koder, kjede) {
+  if (kjede.koder.length > MAKS_TVETYDIGE) throw new Error(`over ${MAKS_TVETYDIGE} tvetydige escape-koder ved et mulig nummer`);
+  const { fra, til } = kjede;
+  const utsnitt = tekst.slice(fra, til);
+  const iUtsnitt = koder.filter((k) => k.start >= fra && k.slutt <= til);
+  const funn = [];
+  for (let maske = 0; maske < 1 << kjede.koder.length; maske++) {
+    // En kode med biten satt står igjen som tekst: ESC er et skilletegn og sifferet hører til nummeret.
+    const somTekst = new Set(kjede.koder.filter((_, b) => maske & (1 << b)).map((i) => koder[i]));
+    const escaper = iUtsnitt.filter((k) => !somTekst.has(k)).map((k) => ({ start: k.start - fra, slutt: k.slutt - fra }));
+    for (const f of kopi(utsnitt, escaper).numre()) funn.push({ start: f.start + fra, slutt: f.slutt + fra, nummer: f.nummer });
+  }
+  return funn;
+}
+
+/** Kopien der hver escape-kode (og koder rett etter hverandre) er ett tegn, med vei tilbake til teksten. */
+function kopi(tekst, koder) {
   const deler = [];
   const kart = []; // [start i kopien, start i teksten] for hver bit uten kode
   let pos = 0;
@@ -130,7 +203,8 @@ function finnIKopi(tekst, koder) {
     }
     return kart[lav][1] + (i - kart[lav][0]);
   };
-  return finnNumre(deler.join("")).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
+  const numre = () => finnNumre(deler.join("")).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
+  return { numre };
 }
 
 // ---------- hvelvet ----------
