@@ -772,3 +772,9 @@ test("klassesjekk: vanlig JSON maskerer hver verdi av a, \\, \", ' og linjeskift
   }
   assert.deepEqual(feil.slice(0, 10), [], `${feil.length} verdier feilet`);
 });
+
+test("navn.txt: en stor bokstav med flere byte enn den lille (ẞ → ß) flytter ikke maskeringen", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Kari\n");
+  lik(masker("ẞẞẞ Kari Nordmann\n", { hjem }).stdout, "ẞẞẞ ‹navn› Nordmann\n");
+});

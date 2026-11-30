@@ -360,7 +360,6 @@ const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xdf])`;
 // Bokstaver der store og små har ulik lengde (İ, ß, Ⱥ), må stå i navn.txt i begge former.
 const SMÅ_FLERBYTE = new Map();
 for (let kode = 0xc0; kode < 0x10000; kode++) {
-  if (kode >= 0xd800 && kode < 0xe000) continue;
   const tegn = String.fromCodePoint(kode);
   const liten = tegn.toLowerCase();
   if (liten !== tegn && liten.length === 1 && Buffer.byteLength(liten) === Buffer.byteLength(tegn)) SMÅ_FLERBYTE.set(b(tegn), b(liten));
