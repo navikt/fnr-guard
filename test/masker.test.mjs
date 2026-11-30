@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { BIN, DNR, FNR, HNR, lagNummer } from "./hjelpere.mjs";
 import { finnIRad } from "../src/kjerne.mjs";
-import { finnNumre, hentNokkel, kjorMasker, maskerStrom } from "../src/masker.mjs";
+import { finnNumre, hentNokkel, kjorMasker, maskerStrom, maskerTekst } from "../src/masker.mjs";
 
 const TNR = lagNummer("158385");
 const FNR2 = lagNummer("010190");
@@ -717,4 +717,58 @@ test("JSON inne i JSON: en lang rekke skråstreker etter et navnefelt tar lineæ
 test("--navnefelt: tredoble apostrofer og en tom verdi i dem står urørt", () => {
   const tekst = `navn = '''Ola Nordmann'''\nnavn = ''''''\n`;
   lik(masker(tekst, { args: ["--navnefelt"] }).stdout, tekst);
+});
+
+// Klassesjekk (runde 3 på navnefeltene): hele tilstandsrommet for korte verdier.
+const latin1 = (s) => Buffer.from(s, "utf8").toString("latin1");
+const utf8 = (s) => Buffer.from(s, "latin1").toString("utf8");
+const ingenNumre = { tokenId: () => assert.fail("ingen numre i teksten") };
+const maskerNavn = (s) => utf8(maskerTekst(latin1(s), ingenNumre, { navnefelt: "alltid" }));
+function* verdier(alfabet, maks) {
+  let lag = [""];
+  for (let n = 1; n <= maks; n++) {
+    lag = lag.flatMap((v) => [...alfabet].map((t) => v + t));
+    yield* lag;
+  }
+}
+
+test("klassesjekk: JSON inne i JSON maskerer hver verdi av a, \\, \", ' og linjeskift opptil 5 tegn, og feltet etter", () => {
+  const feil = [];
+  for (const v of verdier(`a\\"'\n`, 5)) {
+    const tekst = JSON.stringify({ p: JSON.stringify({ fornavn: v, etternavn: "Berg", x: "y" }) });
+    const forventet = JSON.stringify({ p: JSON.stringify({ fornavn: "‹navn›", etternavn: "‹navn›", x: "y" }) });
+    if (maskerNavn(tekst) !== forventet) feil.push(JSON.stringify(v));
+  }
+  assert.deepEqual(feil.slice(0, 10), [], `${feil.length} verdier feilet`);
+});
+
+test("klassesjekk: SQL med apostrofer maskerer hver verdi av a og ' opptil 7 tegn, unntatt '''…'''", () => {
+  const feil = [];
+  for (const v of verdier("a'", 7)) {
+    const literal = `'${v.replaceAll("'", "''")}'`;
+    const tekst = `navn = ${literal} AND etternavn = 'Berg'`;
+    // En verdi som begynner og slutter med en apostrof, står som '''…''': urørt (Python, Groovy).
+    const tredobbel = v.startsWith("'") && v.endsWith("'");
+    const forventet = `navn = ${tredobbel ? literal : "'‹navn›'"} AND etternavn = '‹navn›'`;
+    if (maskerNavn(tekst) !== forventet) feil.push(JSON.stringify(v));
+  }
+  assert.deepEqual(feil.slice(0, 10), [], `${feil.length} verdier feilet`);
+});
+
+test("--navnefelt: navn som begynner med en apostrof ('t Hooft) maskeres i SQL og YAML", () => {
+  const r = masker(`etternavn: '''s-Gravesande'\nnavn = '''t Hooft'\n`, { args: ["--navnefelt"] });
+  lik(r.stdout, `etternavn: '‹navn›'\nnavn = '‹navn›'\n`);
+});
+
+test("--navnefelt: mellomrom før en XML-verdi er bare ASCII", () => {
+  lik(masker(`<navn>\fOla</navn>\n`, { args: ["--navnefelt"] }).stdout, `<navn>‹navn›</navn>\n`);
+});
+
+test("klassesjekk: vanlig JSON maskerer hver verdi av a, \\, \", ' og linjeskift opptil 5 tegn, og feltet etter", () => {
+  const feil = [];
+  for (const v of verdier(`a\\"'\n`, 5)) {
+    const tekst = JSON.stringify({ fornavn: v, etternavn: "Berg", x: "y" });
+    if (maskerNavn(tekst) !== JSON.stringify({ fornavn: "‹navn›", etternavn: "‹navn›", x: "y" })) feil.push(JSON.stringify(v));
+  }
+  assert.deepEqual(feil.slice(0, 10), [], `${feil.length} verdier feilet`);
 });

@@ -306,10 +306,13 @@ const FELT_PDL = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
 const FELT = `${FELT_PDL}|${FELT_PDL.toUpperCase()}`;
 const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
 // "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON), FORNAVN = 'Ola'
-// '' inne i en verdi med apostrofer er en apostrof (SQL, YAML). Verdien begynner ikke med '', så '''…''' står urørt.
-const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?!\4)(?:[^\\\n]|\\.)(?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))*)\4`, "g");
-// JSON inne i JSON: et escapet anførselstegn i den indre strengen står som \\\". Andre escaper er par av \X.
-const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\\4|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// '' inne i en verdi med apostrofer er en apostrof (SQL, YAML). En verdi som både begynner og
+// slutter med '' er '''…''' (Python, Groovy) og står urørt; 't Hooft ('''t Hooft') maskeres.
+const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// JSON inne i JSON: en verdi er en rekke av tre enheter som aldri kan begynne likt, så den leses
+// på én måte: \\ + en ytre enhet (en escape i den indre strengen, også \\\" og \\\\), \ + et tegn
+// som verken er \ eller avgrenseren (\n, \u), og et tegn som ikke er \.
+const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\(?:\\.|[^\\\n])|(?!\4)\\[^\\\n]|[^\\\n])+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
 // <fornavn>Ola</fornavn>, også med navnerom
@@ -331,13 +334,13 @@ const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
 // Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke.
 function maskerNavnefelt(tekst) {
+  const sitert = (hele, q, felt, mellom, s, verdi) =>
+    (erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi)) || (s === "'" && verdi.startsWith("''") && verdi.endsWith("''"))
+      ? hele
+      : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`;
   return tekst
-    .replace(SITERT_NESTET, (hele, q, felt, mellom, s, verdi) =>
-      erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
-    )
-    .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
-      erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
-    )
+    .replace(SITERT_NESTET, sitert)
+    .replace(SITERT, sitert)
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
     .replace(XML, (_, start, _felt, foran, _verdi, slutt) => `${start}${foran}${NAVN}${slutt}`)
     .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`));
