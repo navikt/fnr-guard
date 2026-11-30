@@ -306,15 +306,16 @@ const FELT_PDL = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
 const FELT = `${FELT_PDL}|${FELT_PDL.toUpperCase()}`;
 const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
 // "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON), FORNAVN = 'Ola'
-// '' inne i en verdi med apostrofer er en apostrof (SQL, YAML).
-const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
-// JSON inne i JSON: et escapet tegn i den indre strengen står som \\ + \X (\\\" er et anførselstegn).
-const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\(?:\\.|[^\\\n])|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// '' inne i en verdi med apostrofer er en apostrof (SQL, YAML). Verdien begynner ikke med '', så '''…''' står urørt.
+const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?!\4)(?:[^\\\n]|\\.)(?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))*)\4`, "g");
+// JSON inne i JSON: et escapet anførselstegn i den indre strengen står som \\\". Andre escaper er par av \X.
+const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\\4|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
 // <fornavn>Ola</fornavn>, også med navnerom
 // Verdien kan gå over flere linjer; mellomrom rundt den står igjen, og en tom verdi står urørt.
-const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)(\s*)([^<\s](?:[^<]*[^<\s])?)(\s*</(?:[\w.-]+:)?\2>)`, "g");
+// Mellomrom er bare ASCII: teksten er byte, og 0xA0 er siste byte i mange UTF-8-tegn (à, 张).
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([ \t\r\n]*)([^< \t\r\n](?:[^<]*[^< \t\r\n])?)([ \t\r\n]*</(?:[\w.-]+:)?\2>)`, "g");
 // YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
 const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
 // Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.

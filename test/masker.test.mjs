@@ -703,3 +703,18 @@ test("en annen skrivefeil enn EPIPE gir exit 2, EPIPE gir 0", async () => {
   assert.ok(meldinger.some((m) => m.includes("ENOSPC")), "meldingen om skrivefeilen");
   assert.equal(await kjør("EPIPE"), 0);
 });
+
+test("--navnefelt: XML-verdier som slutter på byte 0xA0 i UTF-8 (à, 张), mister ikke en del av tegnet", () => {
+  const r = masker(`<etternavn>Nicolà</etternavn>\n<navn>王张</navn>\n<fornavn>\n  Kà\n</fornavn>\n<fornavn> Ola </fornavn>\n`, { args: ["--navnefelt"] });
+  lik(r.stdout, `<etternavn>‹navn›</etternavn>\n<navn>‹navn›</navn>\n<fornavn>\n  ‹navn›\n</fornavn>\n<fornavn> ‹navn› </fornavn>\n`);
+});
+
+test("JSON inne i JSON: en lang rekke skråstreker etter et navnefelt tar lineær tid", () => {
+  const r = spawnSync(process.execPath, [BIN, "masker", "--navnefelt"], { input: `\\"fornavn\\":\\"${"\\".repeat(200)}x\n`, encoding: "utf8", timeout: 3000, env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+  assert.equal(r.status, 0, `status ${r.status}, signal ${r.signal}`);
+});
+
+test("--navnefelt: tredoble apostrofer og en tom verdi i dem står urørt", () => {
+  const tekst = `navn = '''Ola Nordmann'''\nnavn = ''''''\n`;
+  lik(masker(tekst, { args: ["--navnefelt"] }).stdout, tekst);
+});
