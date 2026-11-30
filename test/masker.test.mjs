@@ -507,7 +507,8 @@ test("kode ved siden av et nummer blir ikke maskert som navn", () => {
   lik(ut.replace(/‹fnr:k[0-9a-f]{6}›/, "T"), kode.replace(FNR, "T"));
 });
 
-test("navn.txt med 1000 navn masker 1 MB på under 2 sekunder", () => {
+// Fanger kvadratisk tid (minutter), ikke vanlig støy: lokalt ~0,7 s, på GitHub-runnere 0,8–5,2 s for samme kode.
+test("navn.txt med 1000 navn masker 1 MB på under 10 sekunder", () => {
   const hjem = nyHjem();
   const bokstaver = "abcdefghijklmnopqrstuvwxyzæøå";
   const ord = (i, n) => {
@@ -521,7 +522,7 @@ test("navn.txt med 1000 navn masker 1 MB på under 2 sekunder", () => {
   const start = Date.now();
   const r = masker(prosa + navn[1] + "\n", { hjem });
   assert.equal(r.status, 0);
-  assert.ok(Date.now() - start < 2000, `brukte ${Date.now() - start} ms`);
+  assert.ok(Date.now() - start < 10000, `brukte ${Date.now() - start} ms`);
   harIkke(r.stdout, navn[1]);
 });
 
