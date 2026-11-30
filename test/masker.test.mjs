@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { BIN, DNR, FNR, HNR, lagNummer } from "./hjelpere.mjs";
 import { finnIRad } from "../src/kjerne.mjs";
-import { finnNumre, hentNokkel, maskerStrom } from "../src/masker.mjs";
+import { finnNumre, hentNokkel, kjorMasker, maskerStrom } from "../src/masker.mjs";
 
 const TNR = lagNummer("158385");
 const FNR2 = lagNummer("010190");
@@ -667,4 +667,39 @@ test("navn.txt: store og små bokstaver på tre byte (vietnamesisk) følger hver
   writeFileSync(join(hjem, "navn.txt"), "Nguyễn\nĐẶNG\n");
   const ut = masker("NGUYỄN nguyễn Nguyễn đặng Đặng Nguyễnsen\n", { hjem }).stdout;
   lik(ut, "‹navn› ‹navn› ‹navn› ‹navn› ‹navn› Nguyễnsen\n");
+});
+
+test("--linje: en ferdig linje over grensen gir feil også når den slutter i samme bit", async () => {
+  const mottak = () => new Writable({ write: (_c, _e, cb) => cb() });
+  const kjør = (deler) => maskerStrom(Readable.from(deler.map((d) => Buffer.from(d))), mottak(), { hjem: nyHjem(), linje: true, maksLinje: 1000, advar: () => {} });
+  await assert.rejects(kjør(["a".repeat(1001) + "\nb\n"]), /over/);
+  await assert.rejects(kjør(["a".repeat(600), "a".repeat(401) + "\nb\n"]), /over/);
+  await assert.rejects(kjør(["x\n" + "a".repeat(1001) + "\nb\n"]), /over/);
+  await kjør(["a".repeat(1000) + "\n" + "b".repeat(1000) + "\n"]);
+});
+
+test("--linje: venter på en treg mottaker i stedet for å samle utdata i minnet", async () => {
+  const mottak = new Writable({ highWaterMark: 1024, write: (_c, _e, cb) => setImmediate(cb) });
+  const deler = Array.from({ length: 200 }, () => Buffer.from("x".repeat(4095) + "\n"));
+  // En tabell gir bitene uten å slippe til hendelsesløkka, slik en rask kilde gjør.
+  await maskerStrom(deler, mottak, { hjem: nyHjem(), linje: true, advar: () => {} });
+  assert.ok(mottak.writableLength <= 2 * 4096, `mottakeren hadde ${mottak.writableLength} byte i kø`);
+});
+
+test("en annen skrivefeil enn EPIPE gir exit 2, EPIPE gir 0", async () => {
+  const feilende = (kode, senere = false) =>
+    new Writable({
+      write(_c, _e, cb) {
+        const e = new Error(`skrivefeil ${kode}`);
+        e.code = kode;
+        senere ? setTimeout(() => cb(e), 20) : cb(e);
+      },
+    });
+  const meldinger = [];
+  const feil = { write: (s) => meldinger.push(s) };
+  const kjør = (kode, senere) => kjorMasker([], { inn: Readable.from([Buffer.from("hei\n")]), ut: feilende(kode, senere), feil, env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
+  assert.equal(await kjør("ENOSPC"), 2);
+  assert.equal(await kjør("ENOSPC", true), 2, "en skrivefeil som kommer etter at maskeringen er ferdig");
+  assert.ok(meldinger.some((m) => m.includes("ENOSPC")), "meldingen om skrivefeilen");
+  assert.equal(await kjør("EPIPE"), 0);
 });

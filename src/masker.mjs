@@ -440,19 +440,25 @@ function linjeMaskerer(skriv, hvelv, navneliste, maksLinje) {
   let deler = [];
   let lengde = 0;
   const masker = (tekst) => skriv(maskerTekst(tekst, hvelv, { navnefelt: false, navneliste }));
+  const forLang = () => new Error(`en linje er over ${Math.round(maksLinje / 1024 / 1024)} MB`);
   return {
     legg(tekst) {
-      const slutt = tekst.lastIndexOf("\n");
-      if (slutt >= 0) {
-        deler.push(tekst.slice(0, slutt + 1));
-        masker(deler.join(""));
-        deler = [tekst.slice(slutt + 1)];
-        lengde = deler[0].length;
-      } else {
-        deler.push(tekst);
-        lengde += tekst.length;
+      // Hver ferdige linje måles før noe av biten skrives, også når starten kom i en tidligere bit.
+      let start = 0;
+      for (let nl = tekst.indexOf("\n"); nl >= 0; nl = tekst.indexOf("\n", start)) {
+        if (lengde + nl - start > maksLinje) throw forLang();
+        lengde = 0;
+        start = nl + 1;
       }
-      if (lengde > maksLinje) throw new Error(`en linje er over ${Math.round(maksLinje / 1024 / 1024)} MB`);
+      lengde += tekst.length - start;
+      if (lengde > maksLinje) throw forLang();
+      if (start === 0) {
+        deler.push(tekst);
+        return;
+      }
+      deler.push(tekst.slice(0, start));
+      masker(deler.join(""));
+      deler = [tekst.slice(start)];
     },
     ferdig() {
       const rest = deler.join("");
@@ -471,8 +477,22 @@ function linjeMaskerer(skriv, hvelv, navneliste, maksLinje) {
 export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, navnefelt = true, maks = MAKS_BYTE, maksLinje = MAKS_BYTE, advar = () => {} } = {}) {
   const hvelv = latHvelv(hjem);
   const navneliste = lesNavneliste(hjem);
+  let full = false;
   const skriv = (tekst) => {
-    if (tekst) ut.write(Buffer.from(tekst, "latin1"));
+    if (tekst && !ut.write(Buffer.from(tekst, "latin1"))) full = true;
+  };
+  // Når mottakeren er full, leses ikke mer før den har tømt køen (eller er lukket).
+  const ventPaaMottaker = async () => {
+    if (!full) return;
+    full = false;
+    if (!ut.writableNeedDrain || ut.destroyed || typeof ut.once !== "function") return;
+    await new Promise((ferdig) => {
+      const videre = () => {
+        for (const h of ["drain", "close", "error"]) ut.off(h, videre);
+        ferdig();
+      };
+      for (const h of ["drain", "close", "error"]) ut.once(h, videre);
+    });
   };
   let linjer = linje ? linjeMaskerer(skriv, hvelv, navneliste, maksLinje) : null;
   const buffer = [];
@@ -481,6 +501,7 @@ export async function maskerStrom(inn, ut, { hjem = hjemmappe(), linje = false, 
     const bit = typeof del === "string" ? Buffer.from(del) : del;
     if (linjer) {
       linjer.legg(bit.toString("latin1"));
+      await ventPaaMottaker();
       continue;
     }
     buffer.push(bit);
@@ -598,10 +619,15 @@ function skjulNumre(tekst) {
 export async function kjorMasker(args, { inn = process.stdin, ut = process.stdout, feil = process.stderr, env = process.env } = {}) {
   const hjem = hjemmappe(env);
   const melding = (tekst) => feil.write(`fnr-guard masker: ${skjulNumre(tekst)}\n`);
-  // Mottakeren kan lukke røret tidlig (| head). Det er ikke en feil.
-  ut.on?.("error", (e) => {
-    if (e.code !== "EPIPE") melding(e.message);
-  });
+  // Mottakeren kan lukke røret tidlig (| head). Det er ikke en feil. Andre skrivefeil gir exit 2.
+  let meldtSkrivefeil = false;
+  const skrivefeil = (e) => {
+    if (!e || e.code === "EPIPE") return false;
+    if (!meldtSkrivefeil) melding(e.message);
+    meldtSkrivefeil = true;
+    return true;
+  };
+  ut.on?.("error", skrivefeil);
   try {
     const [under, ...rest] = args;
     if (ER_HJELP(under) || ((under === "oppslag" || under === "importer") && rest.length === 1 && ER_HJELP(rest[0]))) {
@@ -637,7 +663,9 @@ export async function kjorMasker(args, { inn = process.stdin, ut = process.stdou
       return 2;
     }
     await maskerStrom(inn, ut, { hjem, linje: under === "--linje", navnefelt: under === "--navnefelt" ? "alltid" : true, advar: melding });
-    return 0;
+    // Vent til utdata er skrevet (eller skrivingen har feilet) før exit-koden settes.
+    await new Promise((ferdig) => (ut.destroyed || typeof ut.write !== "function" ? ferdig() : ut.write("", () => ferdig())));
+    return skrivefeil(ut.errored) || meldtSkrivefeil ? 2 : 0;
   } catch (e) {
     melding(e.message);
     return 2;
