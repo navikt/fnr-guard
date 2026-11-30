@@ -638,3 +638,33 @@ test("med store bokstaver i feltnavnet står formatstrenger og kode urørt, navn
   har(ut, `const val NAVN = "melosys-api"`);
   harIkke(ut, "St.Clair");
 });
+
+// Copilot på navikt/fnr-guard#6.
+test("--navnefelt: doble apostrofer i SQL og YAML er en del av navnet", () => {
+  const r = masker(`FORNAVN = 'O''Brien'\nfornavn: 'D''Angelo'\n`, { args: ["--navnefelt"] });
+  lik(r.stdout, `FORNAVN = '‹navn›'\nfornavn: '‹navn›'\n`);
+});
+
+test("JSON inne i JSON: et escapet anførselstegn i navnet avslutter ikke verdien", () => {
+  const tekst = `{"payload":"{\\"ident\\":\\"${FNR}\\",\\"fornavn\\":\\"Ola \\\\\\"Kalle\\\\\\" Nordmann\\",\\"x\\":1}"}`;
+  const ut = masker(tekst).stdout;
+  lik(ut.replace(TOKEN, "T"), `{"payload":"{\\"ident\\":\\"T\\",\\"fornavn\\":\\"‹navn›\\",\\"x\\":1}"}`);
+});
+
+test("en verdi som slutter på en escapet skråstrek, avslutter verdien der", () => {
+  const r = masker(`{"fornavn": "Ola\\\\", "etternavn": "Berg", "x": "y"}`, { args: ["--navnefelt"] });
+  lik(r.stdout, `{"fornavn": "‹navn›", "etternavn": "‹navn›", "x": "y"}`);
+});
+
+test("--navnefelt: XML-verdier over flere linjer maskeres, tomme og nestede står urørt", () => {
+  const tekst = `<fornavn>\nOla\n</fornavn>\n<ns:etternavn a="1">\n  Nordmann Berg\n</ns:etternavn>\n<navn>\n</navn>\n<navn>\n  <fornavn>Kari</fornavn>\n</navn>\n`;
+  const r = masker(tekst, { args: ["--navnefelt"] });
+  lik(r.stdout, `<fornavn>\n‹navn›\n</fornavn>\n<ns:etternavn a="1">\n  ‹navn›\n</ns:etternavn>\n<navn>\n</navn>\n<navn>\n  <fornavn>‹navn›</fornavn>\n</navn>\n`);
+});
+
+test("navn.txt: store og små bokstaver på tre byte (vietnamesisk) følger hverandre", () => {
+  const hjem = nyHjem();
+  writeFileSync(join(hjem, "navn.txt"), "Nguyễn\nĐẶNG\n");
+  const ut = masker("NGUYỄN nguyễn Nguyễn đặng Đặng Nguyễnsen\n", { hjem }).stdout;
+  lik(ut, "‹navn› ‹navn› ‹navn› ‹navn› ‹navn› Nguyễnsen\n");
+});

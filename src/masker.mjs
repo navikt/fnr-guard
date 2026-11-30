@@ -306,11 +306,15 @@ const FELT_PDL = "fornavn|mellomnavn|etternavn|forkortetNavn|navn|adressenavn";
 const FELT = `${FELT_PDL}|${FELT_PDL.toUpperCase()}`;
 const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
 // "fornavn": "Ola", fornavn = "Ola", 'fornavn': 'Ola', \"fornavn\":\"Ola\" (JSON inne i JSON), FORNAVN = 'Ola'
-const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// '' inne i en verdi med apostrofer er en apostrof (SQL, YAML).
+const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// JSON inne i JSON: et escapet tegn i den indre strengen står som \\ + \X (\\\" er et anførselstegn).
+const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\(?:\\.|[^\\\n])|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
 // <fornavn>Ola</fornavn>, også med navnerom
-const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([^<\n]+)(</(?:[\w.-]+:)?\2>)`, "g");
+// Verdien kan gå over flere linjer; mellomrom rundt den står igjen, og en tom verdi står urørt.
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)(\s*)([^<\s](?:[^<]*[^<\s])?)(\s*</(?:[\w.-]+:)?\2>)`, "g");
 // YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
 const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
 // Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.
@@ -327,11 +331,14 @@ const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 // Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke.
 function maskerNavnefelt(tekst) {
   return tekst
+    .replace(SITERT_NESTET, (hele, q, felt, mellom, s, verdi) =>
+      erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
+    )
     .replace(SITERT, (hele, q, felt, mellom, s, verdi) =>
       erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`,
     )
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
-    .replace(XML, (_, start, _felt, _verdi, slutt) => `${start}${NAVN}${slutt}`)
+    .replace(XML, (_, start, _felt, foran, _verdi, slutt) => `${start}${foran}${NAVN}${slutt}`)
     .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`));
 }
 
@@ -344,26 +351,26 @@ const NAVN_FOR = String.raw`(?<![A-Za-z0-9_]|[\xc3-\xdf][\x80-\xbf])`;
 const NAVN_ETTER = String.raw`(?![A-Za-z0-9_\xc3-\xdf])`;
 
 // Navnene sammenlignes med en kopi av teksten med små bokstaver og samme lengde i
-// byte: A–Z, og hver bokstav på to byte (U+00C0–U+07FF) der den lille bokstaven
-// også er én bokstav på to byte. Hardt mellomrom blir to mellomrom og tab ett.
-// Bokstaver der store og små har ulik lengde (İ, ß), må stå i navn.txt i begge former.
-const SMÅ_TO_BYTE = new Map();
-for (let kode = 0xc0; kode < 0x800; kode++) {
+// byte: A–Z, og hver bokstav på to eller tre byte (U+00C0–U+FFFF) der den lille
+// bokstaven har like mange byte. Hardt mellomrom blir to mellomrom og tab ett.
+// Bokstaver der store og små har ulik lengde (İ, ß, Ⱥ), må stå i navn.txt i begge former.
+const SMÅ_FLERBYTE = new Map();
+for (let kode = 0xc0; kode < 0x10000; kode++) {
+  if (kode >= 0xd800 && kode < 0xe000) continue;
   const tegn = String.fromCodePoint(kode);
   const liten = tegn.toLowerCase();
-  const l = liten.codePointAt(0);
-  if (liten !== tegn && liten.length === 1 && l >= 0x80 && l < 0x800) SMÅ_TO_BYTE.set(b(tegn), b(liten));
+  if (liten !== tegn && liten.length === 1 && Buffer.byteLength(liten) === Buffer.byteLength(tegn)) SMÅ_FLERBYTE.set(b(tegn), b(liten));
 }
-const FOLDES = /[A-Z]|[\xc3-\xdf][\x80-\xbf]|\xc2\xa0|\t/g;
+const FOLDES = /[A-Z]|[\xe0-\xef][\x80-\xbf]{2}|[\xc3-\xdf][\x80-\xbf]|\xc2\xa0|\t/g;
 function fold(tekst) {
   return tekst.replace(FOLDES, (t) => {
     if (t === "\t") return " ";
     if (t === "\xc2\xa0") return "  ";
     if (t.length === 1) return t.toLowerCase();
-    return SMÅ_TO_BYTE.get(t) ?? t;
+    return SMÅ_FLERBYTE.get(t) ?? t;
   });
 }
-const foldNavn = (s) => [...s].map((t) => (/[A-Z]/.test(t) || SMÅ_TO_BYTE.has(b(t)) ? t.toLowerCase() : t)).join("");
+const foldNavn = (s) => [...s].map((t) => (/[A-Z]/.test(t) || SMÅ_FLERBYTE.has(b(t)) ? t.toLowerCase() : t)).join("");
 
 /** Regex for strengene i navn.txt (én per linje, # er kommentar), eller null. Både NFC- og NFD-form. */
 export function lesNavneliste(hjem = hjemmappe()) {
