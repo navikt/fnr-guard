@@ -83,15 +83,16 @@ export function finnNumre(tekst) {
  * Numrene i teksten når den kan ha escape-koder. Numrene finnes i en kopi der
  * hver escape-kode er ett skilletegn, og posisjonene regnes tilbake til teksten,
  * så alt utenfor et nummer står uendret. En kode som slutter på et siffer
- * (ESC 7, ESC ( 0) kan også være en løs ESC foran et nummer: da søkes det i
- * begge tolkninger, og alle treff maskeres.
+ * (ESC 7, ESC ( 0) kan også være en løs ESC foran et siffer i nummeret, og hver
+ * slik kode tolkes for seg (se finnTvetydige).
  */
 function finnNumreMedEscape(tekst) {
   if (!tekst.includes("\x1b")) return finnNumre(tekst);
   const koder = [...tekst.matchAll(ESCAPE)].map((m) => ({ start: m.index, slutt: m.index + m[0].length, siffer: /[0-9]$/.test(m[0]) }));
   if (koder.length === 0) return finnNumre(tekst);
-  const funn = finnIKopi(tekst, koder);
-  if (koder.some((k) => k.siffer)) funn.push(...finnIKopi(tekst, koder.filter((k) => !k.siffer)));
+  const { kopi, tilTekst } = lagKopi(tekst, koder, false);
+  const funn = finnNumre(kopi).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
+  if (koder.some((k) => k.siffer)) for (const f of finnTvetydige(tekst, koder)) funn.push(f);
   funn.sort((x, y) => x.start - y.start);
   const samlet = [];
   for (const f of funn) {
@@ -102,24 +103,40 @@ function finnNumreMedEscape(tekst) {
   return samlet;
 }
 
-function finnIKopi(tekst, koder) {
+/**
+ * Kopi av teksten der hver escape-kode er skilletegnet \0 (koder rett etter hverandre
+ * er ett). Med `tvetydig` følges \0 for en kode som slutter på et siffer, av sifferet,
+ * og posisjonen til sifferet i kopien står i `valgfri`.
+ */
+function lagKopi(tekst, koder, tvetydig) {
   const deler = [];
-  const kart = []; // [start i kopien, start i teksten] for hver bit uten kode
+  const kart = []; // [start i kopien, start i teksten] for hver bit
+  const valgfri = new Set();
   let pos = 0;
   let lengde = 0;
+  let etterKode = false;
+  const legg = (bit, fra) => {
+    if (!bit) return;
+    kart.push([lengde, fra]);
+    deler.push(bit);
+    lengde += bit.length;
+  };
   for (const k of koder) {
-    // Koder rett etter hverandre er ett skilletegn.
-    if (k.start === pos && deler.length > 0) {
-      pos = k.slutt;
-      continue;
+    if (k.start > pos) {
+      legg(tekst.slice(pos, k.start), pos);
+      etterKode = false;
     }
-    deler.push(tekst.slice(pos, k.start), "\x00");
-    kart.push([lengde, pos]);
-    lengde += k.start - pos + 1;
+    if (!etterKode) legg("\x00", k.start);
+    etterKode = true;
+    if (tvetydig && k.siffer) {
+      valgfri.add(lengde);
+      legg(tekst[k.slutt - 1], k.slutt - 1);
+      etterKode = false;
+    }
     pos = k.slutt;
   }
-  deler.push(tekst.slice(pos));
-  kart.push([lengde, pos]);
+  legg(tekst.slice(pos), pos);
+  if (kart.length === 0) kart.push([0, pos]);
   const tilTekst = (i) => {
     let lav = 0;
     let hoy = kart.length - 1;
@@ -130,7 +147,68 @@ function finnIKopi(tekst, koder) {
     }
     return kart[lav][1] + (i - kart[lav][0]);
   };
-  return finnNumre(deler.join("")).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
+  return { kopi: deler.join(""), tilTekst, valgfri };
+}
+
+// Et fødsels- eller D-nummer begynner med dag 01–31 eller 41–71 og måned 01–12.
+function kanBegynneNummer(p) {
+  const s = (i) => p.charCodeAt(i) - 48;
+  if (s(0) > 7) return false;
+  if (p.length >= 2) {
+    const dag = s(0) * 10 + s(1);
+    if (dag === 0 || (dag > 31 && dag < 41) || dag > 71) return false;
+  }
+  if (p.length >= 3 && s(2) > 1) return false;
+  if (p.length >= 4) {
+    const maned = s(2) * 10 + s(3);
+    if (maned === 0 || maned > 12) return false;
+  }
+  return true;
+}
+
+// Høyst så mange siffer fra tvetydige koder i ett nummer. Resten er vanlige siffer, så en
+// rekke koder uten vanlige siffer (en spinner, strektegning med ESC ( 0) aldri blir et nummer.
+const MAKS_VALGFRIE = 3;
+const MAKS_TILSTANDER = 20_000;
+
+/**
+ * Numre der hver kode som slutter på et siffer, kan være en kode eller en løs ESC foran
+ * sifferet, uavhengig av de andre. I kopien med `tvetydig` er et slikt siffer valgfritt,
+ * og et nummer er hele siffergrupper på rad der hvert valgfritt siffer er med eller ikke,
+ * med høyst MAKS_VALGFRIE av dem. Søket går gruppe for gruppe med hvert påbegynte nummer
+ * som tilstand. To tilstander med de samme sifrene og like mange valgfrie går videre som
+ * én, med den seneste starten, og sifre som ikke kan begynne et nummer, går ikke videre.
+ * Avstanden mellom gruppene måles med alle valgfrie sifre med, så søket kan finne flere
+ * treff enn en enkelt tolkning, aldri færre.
+ */
+function finnTvetydige(tekst, koder) {
+  const { kopi, tilTekst, valgfri } = lagKopi(tekst, koder, true);
+  const funn = [];
+  for (const kjede of kjeder(kopi)) {
+    if (!kjede.some((g) => valgfri.has(g.start))) continue;
+    // nøkkel: antall valgfrie (ett siffer) + sifrene så langt → { siffer, start i kopien }
+    let tilstander = new Map();
+    for (const g of kjede) {
+      const valg = valgfri.has(g.start) ? [[g.siffer, g.start, 1], [g.siffer.slice(1), g.start + 1, 0]] : [[g.siffer, g.start, 0]];
+      const neste = new Map();
+      const ferdige = new Map(); // nummer → seneste start
+      const legg = (siffer, start, brukt) => {
+        if (siffer.length > 11 || brukt > MAKS_VALGFRIE || !kanBegynneNummer(siffer)) return;
+        if (siffer.length === 11) {
+          if (!(ferdige.get(siffer) >= start)) ferdige.set(siffer, start);
+          return;
+        }
+        const nokkel = brukt + siffer;
+        if (!(neste.get(nokkel)?.start >= start)) neste.set(nokkel, { siffer, start, brukt });
+      };
+      for (const t of tilstander.values()) for (const [del, , med] of valg) legg(t.siffer + del, t.start, t.brukt + med);
+      for (const [del, start, med] of valg) if (del) legg(del, start, med);
+      for (const [siffer, start] of ferdige) if (blokkertType(siffer)) funn.push({ start: tilTekst(start), slutt: tilTekst(g.slutt - 1) + 1, nummer: siffer });
+      if (neste.size > MAKS_TILSTANDER) throw new Error(`over ${MAKS_TILSTANDER} mulige numre i én kjede med tvetydige escape-koder`);
+      tilstander = neste;
+    }
+  }
+  return funn;
 }
 
 // ---------- hvelvet ----------
@@ -309,16 +387,31 @@ const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
 // '' inne i en verdi med apostrofer er en apostrof (SQL, YAML). En verdi som både begynner og
 // slutter med '' er '''…''' (Python, Groovy) og står urørt; 't Hooft ('''t Hooft') maskeres.
 const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
+// YAML med anførselstegn over flere linjer: fornavn: "Ola / Nordmann", høyst 20 linjer. Bare med
+// feltnavnet først på linja, og bare når det avsluttende anførselstegnet avslutter linja (eller
+// står foran en kommentar), så en streng som "fornavn: " i kode, eller en verdi som ikke er
+// avsluttet, ikke leses videre inn i neste felt. I '…' er \ et vanlig tegn, som i YAML.
+const YAML_SLUTT = String.raw`(?=[ \t]*(?:#[^\n]*)?\r?$)`;
+const YAML_FOR = String.raw`^([ \t]*(?:-[ \t]+)?)(${FELT})(:[ \t]+)`;
+const YAML_DOBBEL = String.raw`(?:[^"\\\n]|\\.)*`;
+const YAML_ENKEL = String.raw`(?:''|[^'\n])*`;
+const YAML_SITERT = [
+  new RegExp(String.raw`${YAML_FOR}(")(${YAML_DOBBEL}(?:\\?\n${YAML_DOBBEL}){1,19})"${YAML_SLUTT}`, "gm"),
+  new RegExp(String.raw`${YAML_FOR}(')(${YAML_ENKEL}(?:\n${YAML_ENKEL}){1,19})'${YAML_SLUTT}`, "gm"),
+];
 // JSON inne i JSON: en verdi er en rekke av tre enheter som aldri kan begynne likt, så den leses
 // på én måte: \\ + en ytre enhet (en escape i den indre strengen, også \\\" og \\\\), \ + et tegn
 // som verken er \ eller avgrenseren (\n, \u), og et tegn som ikke er \.
 const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\(?:\\.|[^\\\n])|(?!\4)\\[^\\\n]|[^\\\n])+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
-// <fornavn>Ola</fornavn>, også med navnerom
+// <fornavn>Ola</fornavn>, også med navnerom og CDATA (<fornavn><![CDATA[Ola]]></fornavn>)
 // Verdien kan gå over flere linjer; mellomrom rundt den står igjen, og en tom verdi står urørt.
 // Mellomrom er bare ASCII: teksten er byte, og 0xA0 er siste byte i mange UTF-8-tegn (à, 张).
-const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([ \t\r\n]*)([^< \t\r\n](?:[^<]*[^< \t\r\n])?)([ \t\r\n]*</(?:[\w.-]+:)?\2>)`, "g");
+// En verdi med et nestet element står urørt. En CDATA-del er høyst 4096 byte.
+const CDATA = String.raw`<!\[CDATA\[(?:[^\]]|\](?!\]>)){0,4096}\]\]>`;
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([ \t\r\n]*)((?:[^< \t\r\n]|${CDATA})(?:(?:[^<]|${CDATA})*(?:[^< \t\r\n]|${CDATA}))?)([ \t\r\n]*</(?:[\w.-]+:)?\2>)`, "g");
+const TOM_CDATA = /^(?:[ \t\r\n]|<!\[CDATA\[|\]\]>)*$/;
 // YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
 const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
 // Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.
@@ -334,15 +427,17 @@ const erStoreBokstaver = (felt) => felt === felt.toUpperCase();
 
 // Verdier uten anførselstegn (toString, logfmt, URL) maskeres ikke.
 function maskerNavnefelt(tekst) {
-  const sitert = (hele, q, felt, mellom, s, verdi) =>
-    (erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi)) || (s === "'" && verdi.startsWith("''") && verdi.endsWith("''"))
-      ? hele
-      : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`;
+  const erKode = (felt, s, verdi) =>
+    (erStoreBokstaver(felt) && ER_KODE_ETTER_STORE.test(verdi)) || (s === "'" && verdi.startsWith("''") && verdi.endsWith("''"));
+  const sitert = (hele, q, felt, mellom, s, verdi) => (erKode(felt, s, verdi) ? hele : `${q}${felt}${q}${mellom}${s}${NAVN}${s}`);
+  const yaml = (hele, inn, felt, mellom, s, verdi) => (erKode(felt, s, verdi) ? hele : `${inn}${felt}${mellom}${s}${NAVN}${s}`);
   return tekst
+    .replace(YAML_SITERT[0], yaml)
+    .replace(YAML_SITERT[1], yaml)
     .replace(SITERT_NESTET, sitert)
     .replace(SITERT, sitert)
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
-    .replace(XML, (_, start, _felt, foran, _verdi, slutt) => `${start}${foran}${NAVN}${slutt}`)
+    .replace(XML, (hele, start, _felt, foran, verdi, slutt) => (TOM_CDATA.test(verdi) ? hele : `${start}${foran}${NAVN}${slutt}`))
     .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`));
 }
 
@@ -614,8 +709,14 @@ const ULOVLIG_MAL = /^(\/dev|\/proc)(\/|$)/;
 /** Feilmeldinger kan sitere input: skjul alt som ligner et identnummer, også inne i en escape-kode. */
 function skjulNumre(tekst) {
   let ut = stjerner(String(tekst));
+  let funn;
+  try {
+    funn = [...finnNumre(ut), ...finnNumreMedEscape(ut)];
+  } catch {
+    return ut.replace(/[0-9]/g, "*");
+  }
   // Stjernene er like lange som treffet, så posisjonene står fast og rekkefølgen er likegyldig.
-  for (const f of [...finnNumre(ut), ...finnNumreMedEscape(ut)]) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
+  for (const f of funn) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
   return ut;
 }
 
