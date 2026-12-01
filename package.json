@@ -1,6 +1,6 @@
 {
   "name": "@navikt/fnr-guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Stopper commits som inneholder gyldige fødselsnumre eller D-numre",
   "type": "module",
   "license": "MIT",

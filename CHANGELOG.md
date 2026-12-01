@@ -1,6 +1,6 @@
 # Endringslogg
 
-## Ikke utgitt
+## 1.1.0
 
 - `fnr-guard masker` masker fødselsnumre, D-numre og navn i tekst til en AI-agent, med stabile token (`‹fnr:N27›`, `‹fnr:k…›`).
 - `fnr-guard masker oppslag --til <fil>` bytter token tilbake til numrene i en fil med mode 600.
