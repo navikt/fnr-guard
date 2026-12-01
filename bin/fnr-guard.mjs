@@ -10,6 +10,7 @@ import { foreslaConfig } from "../src/init.mjs";
 import { installer, avinstaller, status } from "../src/hooks.mjs";
 import { lagGit } from "../src/git-kilder.mjs";
 import { masker } from "../src/kjerne.mjs";
+import { kjorMasker } from "../src/masker.mjs";
 
 const HJELP = `fnr-guard: stopper gyldige fødselsnumre og D-numre før de havner i git
 
@@ -22,6 +23,9 @@ Bruk:
   fnr-guard install [--force]      installer git-hooks i alle roots
   fnr-guard uninstall              fjern git-hooks fra alle roots
   fnr-guard status                 vis om hooken er aktiv og config er gyldig
+  fnr-guard masker [--linje|--navnefelt] masker fødselsnumre og navn fra stdin til stdout
+  fnr-guard masker oppslag --til F bytt token tilbake til numrene, skriv til F (mode 600)
+  fnr-guard masker importer [--fra F] les N-ID-er inn i hvelvet (mer i fnr-guard masker --help)
 
 Exit-kode: 0 = ingen funn, 1 = funn, 2 = feil.
 Dokumentasjon: https://github.com/navikt/fnr-guard`;
@@ -108,6 +112,7 @@ function main(argv) {
     return kommando === undefined ? 2 : 0;
   }
   if (kommando === "scan") return kjorScanTrygt(rest);
+  if (kommando === "masker") return kjorMasker(rest);
   if (kommando.startsWith("--")) return kjorScanTrygt(argv);
   try {
     if (kommando === "init") return init(rest, cwd);
@@ -122,4 +127,4 @@ function main(argv) {
   return 2;
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));
