@@ -685,26 +685,27 @@ test("--navnefelt: YAML over flere linjer med escapet anførselstegn, kommentar 
   lik(masker(tekst, { args: ["--navnefelt"] }).stdout, `fornavn: "‹navn›" # kommentar\netternavn: '‹navn›'\n`);
 });
 
+test("--navnefelt: YAML med apostrofer: et anførselstegn foran neste felts verdi avslutter ikke, og høyst 20 linjer", () => {
+  const tekst = `navn: 'Kari (kuttet\netternavn: 'Berg'\n`;
+  lik(masker(tekst, { args: ["--navnefelt"] }).stdout, `navn: 'Kari (kuttet\netternavn: '‹navn›'\n`);
+  const innenfor = `fornavn: 'Ola${"\n x".repeat(19)}'\n`;
+  lik(masker(innenfor, { args: ["--navnefelt"] }).stdout, `fornavn: '‹navn›'\n`);
+  const utenfor = `fornavn: 'Ola${"\n x".repeat(20)}'\n`;
+  lik(masker(utenfor, { args: ["--navnefelt"] }).stdout, utenfor);
+});
+
+test("--navnefelt: YAML over flere linjer med CRLF maskeres, og en tom verdi står urørt", () => {
+  lik(masker(`fornavn: "Ola\r\n  Nordmann"\r\nx: y\r\n`, { args: ["--navnefelt"] }).stdout, `fornavn: "‹navn›"\r\nx: y\r\n`);
+  lik(masker(`fornavn: 'Ola\r\n  Berg'\r\n`, { args: ["--navnefelt"] }).stdout, `fornavn: '‹navn›'\r\n`);
+  const tom = `fornavn: ""\netternavn: ''\n`;
+  lik(masker(tom, { args: ["--navnefelt"] }).stdout, tom);
+});
+
 test("--navnefelt: YAML over flere linjer stopper etter 20 linjer", () => {
   const innenfor = `fornavn: "Ola${"\n x".repeat(19)}"\n`;
   lik(masker(innenfor, { args: ["--navnefelt"] }).stdout, `fornavn: "‹navn›"\n`);
   const utenfor = `fornavn: "Ola${"\n x".repeat(20)}"\n`;
   lik(masker(utenfor, { args: ["--navnefelt"] }).stdout, utenfor);
-});
-
-test("--navnefelt: navn i XML-CDATA maskeres, også blandet med tekst; tom CDATA står urørt", () => {
-  const tekst = `<fornavn><![CDATA[Ola Nordmann]]></fornavn>\n<mellomnavn>a <![CDATA[<b>]]> c</mellomnavn>\n<etternavn>O <![CDATA[Bri<en]]]></etternavn>\n<navn>\n  <![CDATA[Kari]]>\n</navn>\n<fornavn><![CDATA[]]></fornavn>\n<fornavn> <![CDATA[ ]]> </fornavn>\n<navn><![CDATA[a]]><x/></navn>\n`;
-  const r = masker(tekst, { args: ["--navnefelt"] });
-  lik(r.stdout, `<fornavn>‹navn›</fornavn>\n<mellomnavn>‹navn›</mellomnavn>\n<etternavn>‹navn›</etternavn>\n<navn>\n  ‹navn›\n</navn>\n<fornavn><![CDATA[]]></fornavn>\n<fornavn> <![CDATA[ ]]> </fornavn>\n<navn><![CDATA[a]]><x/></navn>\n`);
-});
-
-test("--navnefelt: CDATA over 4096 byte står urørt, og mange uavsluttede CDATA går i lineær tid", () => {
-  const lang = `<fornavn><![CDATA[${"a".repeat(4097)}]]></fornavn>\n`;
-  lik(masker(lang, { args: ["--navnefelt"] }).stdout, lang);
-  const tekst = "<fornavn><![CDATA[x ".repeat(100_000);
-  const start = Date.now();
-  lik(maskerTekst(tekst, fastToken, { navnefelt: "alltid" }), tekst);
-  assert.ok(Date.now() - start < 3000, `brukte ${Date.now() - start} ms`);
 });
 
 test("navn.txt: store og små bokstaver på tre byte (vietnamesisk) følger hverandre", () => {

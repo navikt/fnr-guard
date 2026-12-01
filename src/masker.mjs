@@ -328,13 +328,10 @@ const YAML_SITERT = [
 const SITERT_NESTET = new RegExp(String.raw`${FOR}(\\["'])(${FELT})\1(\s*:\s*)(\\["'])((?:\\\\(?:\\.|[^\\\n])|(?!\4)\\[^\\\n]|[^\\\n])+)\4`, "g");
 // .fornavn("Ola")
 const KALL = new RegExp(String.raw`${FOR}(${FELT})(\(\s*)(["'])((?:(?!\3)(?:[^\\\n]|\\.))+)\3(?=\s*\))`, "g");
-// <fornavn>Ola</fornavn>, også med navnerom og CDATA (<fornavn><![CDATA[Ola]]></fornavn>)
+// <fornavn>Ola</fornavn>, også med navnerom
 // Verdien kan gå over flere linjer; mellomrom rundt den står igjen, og en tom verdi står urørt.
 // Mellomrom er bare ASCII: teksten er byte, og 0xA0 er siste byte i mange UTF-8-tegn (à, 张).
-// En verdi med et nestet element står urørt. En CDATA-del er høyst 4096 byte.
-const CDATA = String.raw`<!\[CDATA\[(?:[^\]]|\](?!\]>)){0,4096}\]\]>`;
-const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([ \t\r\n]*)((?:[^< \t\r\n]|${CDATA})(?:(?:[^<]|${CDATA})*(?:[^< \t\r\n]|${CDATA}))?)([ \t\r\n]*</(?:[\w.-]+:)?\2>)`, "g");
-const TOM_CDATA = /^(?:[ \t\r\n]|<!\[CDATA\[|\]\]>)*$/;
+const XML = new RegExp(String.raw`(<(?:[\w.-]+:)?(${FELT})(?:\s[^>]*)?>)([ \t\r\n]*)([^< \t\r\n](?:[^<]*[^< \t\r\n])?)([ \t\r\n]*</(?:[\w.-]+:)?\2>)`, "g");
 // YAML: fornavn: Ola  (verdien til linjeslutt eller kommentar)
 const YAML = new RegExp(String.raw`^([ \t]*(?:-[ \t]+)?(?:${FELT}):[ \t]+)([^ \t\r\n"'#|>{\[&*!](?:[^\n#]*[^ \t\r\n#])?)([ \t]*(?:#[^\n]*)?\r?)$`, "gm");
 // Etter `felt:` i Kotlin og TypeScript: typer, ikke navn.
@@ -360,7 +357,7 @@ function maskerNavnefelt(tekst) {
     .replace(SITERT_NESTET, sitert)
     .replace(SITERT, sitert)
     .replace(KALL, (_, felt, mellom, s) => `${felt}${mellom}${s}${NAVN}${s}`)
-    .replace(XML, (hele, start, _felt, foran, verdi, slutt) => (TOM_CDATA.test(verdi) ? hele : `${start}${foran}${NAVN}${slutt}`))
+    .replace(XML, (_, start, _felt, foran, _verdi, slutt) => `${start}${foran}${NAVN}${slutt}`)
     .replace(YAML, (hele, start, verdi, slutt) => (erYamlKode(verdi) ? hele : `${start}${NAVN}${slutt}`));
 }
 
