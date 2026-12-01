@@ -83,16 +83,15 @@ export function finnNumre(tekst) {
  * Numrene i teksten når den kan ha escape-koder. Numrene finnes i en kopi der
  * hver escape-kode er ett skilletegn, og posisjonene regnes tilbake til teksten,
  * så alt utenfor et nummer står uendret. En kode som slutter på et siffer
- * (ESC 7, ESC ( 0) kan også være en løs ESC foran et siffer i nummeret, og hver
- * slik kode tolkes for seg (se finnTvetydige).
+ * (ESC 7, ESC ( 0) kan også være en løs ESC foran et nummer: da søkes det i
+ * begge tolkninger, og alle treff maskeres.
  */
 function finnNumreMedEscape(tekst) {
   if (!tekst.includes("\x1b")) return finnNumre(tekst);
   const koder = [...tekst.matchAll(ESCAPE)].map((m) => ({ start: m.index, slutt: m.index + m[0].length, siffer: /[0-9]$/.test(m[0]) }));
   if (koder.length === 0) return finnNumre(tekst);
-  const { kopi, tilTekst } = lagKopi(tekst, koder, false);
-  const funn = finnNumre(kopi).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
-  if (koder.some((k) => k.siffer)) for (const f of finnTvetydige(tekst, koder)) funn.push(f);
+  const funn = finnIKopi(tekst, koder);
+  if (koder.some((k) => k.siffer)) funn.push(...finnIKopi(tekst, koder.filter((k) => !k.siffer)));
   funn.sort((x, y) => x.start - y.start);
   const samlet = [];
   for (const f of funn) {
@@ -103,40 +102,24 @@ function finnNumreMedEscape(tekst) {
   return samlet;
 }
 
-/**
- * Kopi av teksten der hver escape-kode er skilletegnet \0 (koder rett etter hverandre
- * er ett). Med `tvetydig` følges \0 for en kode som slutter på et siffer, av sifferet,
- * og posisjonen til sifferet i kopien står i `valgfri`.
- */
-function lagKopi(tekst, koder, tvetydig) {
+function finnIKopi(tekst, koder) {
   const deler = [];
-  const kart = []; // [start i kopien, start i teksten] for hver bit
-  const valgfri = new Set();
+  const kart = []; // [start i kopien, start i teksten] for hver bit uten kode
   let pos = 0;
   let lengde = 0;
-  let etterKode = false;
-  const legg = (bit, fra) => {
-    if (!bit) return;
-    kart.push([lengde, fra]);
-    deler.push(bit);
-    lengde += bit.length;
-  };
   for (const k of koder) {
-    if (k.start > pos) {
-      legg(tekst.slice(pos, k.start), pos);
-      etterKode = false;
+    // Koder rett etter hverandre er ett skilletegn.
+    if (k.start === pos && deler.length > 0) {
+      pos = k.slutt;
+      continue;
     }
-    if (!etterKode) legg("\x00", k.start);
-    etterKode = true;
-    if (tvetydig && k.siffer) {
-      valgfri.add(lengde);
-      legg(tekst[k.slutt - 1], k.slutt - 1);
-      etterKode = false;
-    }
+    deler.push(tekst.slice(pos, k.start), "\x00");
+    kart.push([lengde, pos]);
+    lengde += k.start - pos + 1;
     pos = k.slutt;
   }
-  legg(tekst.slice(pos), pos);
-  if (kart.length === 0) kart.push([0, pos]);
+  deler.push(tekst.slice(pos));
+  kart.push([lengde, pos]);
   const tilTekst = (i) => {
     let lav = 0;
     let hoy = kart.length - 1;
@@ -147,68 +130,7 @@ function lagKopi(tekst, koder, tvetydig) {
     }
     return kart[lav][1] + (i - kart[lav][0]);
   };
-  return { kopi: deler.join(""), tilTekst, valgfri };
-}
-
-// Et fødsels- eller D-nummer begynner med dag 01–31 eller 41–71 og måned 01–12.
-function kanBegynneNummer(p) {
-  const s = (i) => p.charCodeAt(i) - 48;
-  if (s(0) > 7) return false;
-  if (p.length >= 2) {
-    const dag = s(0) * 10 + s(1);
-    if (dag === 0 || (dag > 31 && dag < 41) || dag > 71) return false;
-  }
-  if (p.length >= 3 && s(2) > 1) return false;
-  if (p.length >= 4) {
-    const maned = s(2) * 10 + s(3);
-    if (maned === 0 || maned > 12) return false;
-  }
-  return true;
-}
-
-// Høyst så mange siffer fra tvetydige koder i ett nummer. Resten er vanlige siffer, så en
-// rekke koder uten vanlige siffer (en spinner, strektegning med ESC ( 0) aldri blir et nummer.
-const MAKS_VALGFRIE = 3;
-const MAKS_TILSTANDER = 20_000;
-
-/**
- * Numre der hver kode som slutter på et siffer, kan være en kode eller en løs ESC foran
- * sifferet, uavhengig av de andre. I kopien med `tvetydig` er et slikt siffer valgfritt,
- * og et nummer er hele siffergrupper på rad der hvert valgfritt siffer er med eller ikke,
- * med høyst MAKS_VALGFRIE av dem. Søket går gruppe for gruppe med hvert påbegynte nummer
- * som tilstand. To tilstander med de samme sifrene og like mange valgfrie går videre som
- * én, med den seneste starten, og sifre som ikke kan begynne et nummer, går ikke videre.
- * Avstanden mellom gruppene måles med alle valgfrie sifre med, så søket kan finne flere
- * treff enn en enkelt tolkning, aldri færre.
- */
-function finnTvetydige(tekst, koder) {
-  const { kopi, tilTekst, valgfri } = lagKopi(tekst, koder, true);
-  const funn = [];
-  for (const kjede of kjeder(kopi)) {
-    if (!kjede.some((g) => valgfri.has(g.start))) continue;
-    // nøkkel: antall valgfrie (ett siffer) + sifrene så langt → { siffer, start i kopien }
-    let tilstander = new Map();
-    for (const g of kjede) {
-      const valg = valgfri.has(g.start) ? [[g.siffer, g.start, 1], [g.siffer.slice(1), g.start + 1, 0]] : [[g.siffer, g.start, 0]];
-      const neste = new Map();
-      const ferdige = new Map(); // nummer → seneste start
-      const legg = (siffer, start, brukt) => {
-        if (siffer.length > 11 || brukt > MAKS_VALGFRIE || !kanBegynneNummer(siffer)) return;
-        if (siffer.length === 11) {
-          if (!(ferdige.get(siffer) >= start)) ferdige.set(siffer, start);
-          return;
-        }
-        const nokkel = brukt + siffer;
-        if (!(neste.get(nokkel)?.start >= start)) neste.set(nokkel, { siffer, start, brukt });
-      };
-      for (const t of tilstander.values()) for (const [del, , med] of valg) legg(t.siffer + del, t.start, t.brukt + med);
-      for (const [del, start, med] of valg) if (del) legg(del, start, med);
-      for (const [siffer, start] of ferdige) if (blokkertType(siffer)) funn.push({ start: tilTekst(start), slutt: tilTekst(g.slutt - 1) + 1, nummer: siffer });
-      if (neste.size > MAKS_TILSTANDER) throw new Error(`over ${MAKS_TILSTANDER} mulige numre i én kjede med tvetydige escape-koder`);
-      tilstander = neste;
-    }
-  }
-  return funn;
+  return finnNumre(deler.join("")).map((f) => ({ start: tilTekst(f.start), slutt: tilTekst(f.slutt - 1) + 1, nummer: f.nummer }));
 }
 
 // ---------- hvelvet ----------
@@ -389,8 +311,9 @@ const FOR = String.raw`(?<![A-Za-z0-9_\x80-\xff])`;
 const SITERT = new RegExp(String.raw`${FOR}(\\?["']?)(${FELT})\1(\s*[:=]\s*)(\\?["'])((?:(?=\4)''|(?!\4)(?:[^\\\n]|\\.))+)\4`, "g");
 // YAML med anførselstegn over flere linjer: fornavn: "Ola / Nordmann", høyst 20 linjer. Bare med
 // feltnavnet først på linja, og bare når det avsluttende anførselstegnet avslutter linja (eller
-// står foran en kommentar), så en streng som "fornavn: " i kode, eller en verdi som ikke er
-// avsluttet, ikke leses videre inn i neste felt. I '…' er \ et vanlig tegn, som i YAML.
+// står foran en kommentar). En streng som "fornavn: " i kode og et anførselstegn foran neste
+// felts verdi avslutter derfor ikke verdien. Slutter en senere linje (høyst 19 ned) på det samme
+// anførselstegnet, blir alt fram dit ‹navn›. I '…' er \ et vanlig tegn, som i YAML.
 const YAML_SLUTT = String.raw`(?=[ \t]*(?:#[^\n]*)?\r?$)`;
 const YAML_FOR = String.raw`^([ \t]*(?:-[ \t]+)?)(${FELT})(:[ \t]+)`;
 const YAML_DOBBEL = String.raw`(?:[^"\\\n]|\\.)*`;
@@ -709,14 +632,8 @@ const ULOVLIG_MAL = /^(\/dev|\/proc)(\/|$)/;
 /** Feilmeldinger kan sitere input: skjul alt som ligner et identnummer, også inne i en escape-kode. */
 function skjulNumre(tekst) {
   let ut = stjerner(String(tekst));
-  let funn;
-  try {
-    funn = [...finnNumre(ut), ...finnNumreMedEscape(ut)];
-  } catch {
-    return ut.replace(/[0-9]/g, "*");
-  }
   // Stjernene er like lange som treffet, så posisjonene står fast og rekkefølgen er likegyldig.
-  for (const f of funn) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
+  for (const f of [...finnNumre(ut), ...finnNumreMedEscape(ut)]) ut = ut.slice(0, f.start) + "*".repeat(f.slutt - f.start) + ut.slice(f.slutt);
   return ut;
 }
 

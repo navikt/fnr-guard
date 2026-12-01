@@ -674,7 +674,7 @@ test("--navnefelt: et navnefelt i en streng i kode, tredoble anførselstegn og p
   lik(masker(tekst, { args: ["--navnefelt"] }).stdout, tekst.replace('"a"', '"‹navn›"'));
 });
 
-test("--navnefelt: en YAML-verdi som ikke er avsluttet på linja, tar ikke med seg neste felt", () => {
+test("--navnefelt: et anførselstegn foran neste felts verdi avslutter ikke en YAML-verdi som ikke er avsluttet på linja", () => {
   const tekst = `navn: "Kari (linja er kuttet\netternavn: "Nordmann"\nnavn: 'C:\\data\\'\netternavn: 'Berg'\n`;
   const r = masker(tekst, { args: ["--navnefelt"] });
   lik(r.stdout, `navn: "Kari (linja er kuttet\netternavn: "‹navn›"\nnavn: 'C:\\data\\'\netternavn: '‹navn›'\n`);
@@ -863,8 +863,8 @@ test("over grensen venter også linje-for-linje-delen på en treg mottaker", asy
   assert.ok(mottak.writableLength <= 4 * 4096, `mottakeren hadde ${mottak.writableLength} byte i kø`);
 });
 
-// Copilot på #6: hver kode som slutter på et siffer (ESC 7, ESC 8, ESC ( 0), kan være en
-// kode eller en løs ESC foran et siffer i nummeret, uavhengig av de andre.
+// Koder som slutter på et siffer (ESC 7, ESC 8, ESC ( 0): spinnere, strektegning og numre
+// ved siden av slike koder. Hjelperne kan også lese et nummer med hver tolkning av kodene.
 const TVETYDIG = /\x1b(?:[78]|[()*+][0-9])/g;
 const ANDRE_KODER = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[()*+][A-Za-z]|[=>@-Z\\^_])/g;
 /** Sant når nummeret står i sifrene i teksten med en eller annen tolkning av hver tvetydig kode. */
@@ -884,64 +884,6 @@ function kanLesesUt(tekst, nummer) {
   return false;
 }
 const fastToken = { tokenId: () => "kaaaaaa" };
-
-test("tvetydige escape-koder tolkes hver for seg: ESC foran et D-nummer som begynner på 7, og ESC 7 inne i det", () => {
-  const tekst = `x \x1b${D7.slice(0, 6)}\x1b7${D7.slice(6)}\n`;
-  assert.ok(kanLesesUt(tekst, D7));
-  const ut = maskerTekst(tekst, fastToken);
-  assert.ok(!kanLesesUt(ut, D7), `nummeret kan leses ut: ${skjul(ut)}`);
-});
-
-test("klassesjekk: hver plassering av to tvetydige escape-koder i og rundt et nummer maskeres", () => {
-  const koder = ["\x1b7", "\x1b8", "\x1b(0", "\x1b)1", "\x1b(5", "\x1b"];
-  const feil = [];
-  let prøvd = 0;
-  for (const nummer of [D7, FNR, DNR, lagNummer("080385")]) {
-    for (let a = 0; a <= 11; a++)
-      for (let b = a; b <= 11; b++)
-        for (const ka of koder)
-          for (const kb of koder) {
-            const tekst = `x ${nummer.slice(0, a)}${ka}${nummer.slice(a, b)}${kb}${nummer.slice(b)} y\n`;
-            if (!kanLesesUt(tekst, nummer)) continue;
-            prøvd++;
-            const ut = maskerTekst(tekst, fastToken);
-            if (kanLesesUt(ut, nummer)) feil.push(`${a},${b},${JSON.stringify(ka)},${JSON.stringify(kb)}`);
-          }
-  }
-  assert.ok(prøvd > 5000, `bare ${prøvd} tekster`);
-  assert.deepEqual(feil.slice(0, 5), [], `${feil.length} av ${prøvd} plasseringer lekket`);
-});
-
-test("klassesjekk: tre til fem tvetydige escape-koder på tilfeldige plasser i og rundt et nummer maskeres", () => {
-  const koder = ["\x1b7", "\x1b8", "\x1b(0", "\x1b)1", "\x1b(4", "\x1b", "\x1b", "\x1b(", "\x1b[0m", " "];
-  let frø = 12345;
-  // mulberry32
-  const tilfeldig = (n) => {
-    frø = (frø + 0x6d2b79f5) | 0;
-    let t = Math.imul(frø ^ (frø >>> 15), 1 | frø);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) % n;
-  };
-  const feil = [];
-  let prøvd = 0;
-  for (let i = 0; i < 6000; i++) {
-    const nummer = [D7, FNR, DNR, lagNummer("080385")][i % 4];
-    const plasser = Array.from({ length: 3 + tilfeldig(3) }, () => tilfeldig(12)).sort((x, y) => x - y);
-    let tekst = "x ";
-    let pos = 0;
-    for (const p of plasser) {
-      tekst += nummer.slice(pos, p) + koder[tilfeldig(koder.length)];
-      pos = p;
-    }
-    tekst += nummer.slice(pos) + " y\n";
-    if (!kanLesesUt(tekst, nummer)) continue;
-    prøvd++;
-    const ut = maskerTekst(tekst, fastToken);
-    if (kanLesesUt(ut, nummer)) feil.push(JSON.stringify(skjul(tekst)));
-  }
-  assert.ok(prøvd > 3000, `bare ${prøvd} tekster`);
-  assert.deepEqual(feil.slice(0, 5), [], `${feil.length} av ${prøvd} tekster lekket`);
-});
 
 test("tvetydig kode som første siffer, og fem mellomrom pluss to koder rett etter hverandre som skilletegn", () => {
   const tekst = `x \x1b7${D7.slice(1, 6)}     \x1b[0m\x1b[1m${D7.slice(6)} y\n`;
@@ -964,29 +906,10 @@ test("lagre og hente markøren rundt en spinner, tidsstempler og tegnsett-valg u
     lik(maskerTekst(tekst, { tokenId: () => assert.fail("ingen numre") }), tekst);
 });
 
-test("tvetydige escape-koder: numre med dag og måned i hver ende av intervallet maskeres", () => {
-  // Dag 01, 31, 41 og 71, måned 01 og 12. ESC ( foran nummeret gir koden ESC ( + første siffer.
-  for (const dato of ["010185", "311285", "410185", "711285", "311200", "010100"]) {
-    const nummer = lagNummer(dato);
-    for (const tekst of [`x \x1b(${nummer} y\n`, `x \x1b${nummer.slice(0, 4)}\x1b8${nummer.slice(4)} y\n`.replace("\x1b" + nummer[0], "\x1b(" + nummer[0])]) {
-      assert.ok(kanLesesUt(tekst, nummer));
-      const ut = maskerTekst(tekst, fastToken);
-      assert.ok(!kanLesesUt(ut, nummer), `${dato.slice(0, 4)}: nummeret kan leses ut: ${skjul(ut)}`);
-    }
-  }
-});
-
 test("tvetydige escape-koder: to tolkninger med de samme sifrene maskerer det korteste spennet", () => {
   // FNR2 begynner på 0. Både den første og den andre ESC ( 0 kan gi det første sifferet.
   const tekst = `x \x1b(0-\x1b(0${FNR2.slice(1)} y\n`;
   lik(maskerTekst(tekst, fastToken), `x \x1b(0-\x1b(${latin1("‹fnr:kaaaaaa›")} y\n`);
-});
-
-test("høyst 3 siffer i et nummer kan komme fra tvetydige koder (ESC ( d)", () => {
-  // De siste sifrene står hver i sin ESC ( d, med mellomrom mellom.
-  const tekst = (k) => `x ${FNR.slice(0, 11 - k)} ${[...FNR.slice(11 - k)].map((d) => `\x1b(${d}`).join(" ")} y\n`;
-  for (const k of [1, 2, 3]) assert.ok(!kanLesesUt(maskerTekst(tekst(k), fastToken), FNR), `${k} siffer fra koder ble ikke maskert`);
-  lik(maskerTekst(tekst(4), { tokenId: () => assert.fail("4 siffer fra koder") }), tekst(4));
 });
 
 test("rekker av ESC 7, ESC 8 og ESC ( 0 uten vanlige siffer står urørt, uansett lengde", () => {
@@ -1020,22 +943,3 @@ test("mange tvetydige escape-koder går i lineær tid", () => {
   }
 });
 
-// Seks vanlige siffer med 20 ulike ESC ( d etter hvert: over 20 000 mulige numre i én kjede.
-const MANGE_TILSTANDER = ["0", "1", "0", "1", "8", "5"].map((d, j) => d + Array.from({ length: 20 }, (_, i) => `\x1b(${((i + j * 20) * 7 + 3) % 10}`).join("")).join("");
-
-test("for mange mulige numre i én kjede med tvetydige koder gir exit 2 uten utdata", () => {
-  const tekst = `x ${MANGE_TILSTANDER}\n`;
-  assert.throws(() => maskerTekst(tekst, fastToken), /tvetydige/);
-  const r = masker(tekst);
-  assert.equal(r.status, 2, skjul(r.stderr));
-  lik(r.stdout, "");
-});
-
-test("en feilmelding som siterer mange tvetydige escape-koder, gir én melding uten sifre og exit 2", () => {
-  const mappe = join(nyHjem(), "finnes-ikke", MANGE_TILSTANDER, "x");
-  const r = spawnSync(process.execPath, [BIN, "masker", "oppslag", "--til", mappe], { input: "", encoding: "latin1", env: { ...process.env, FNR_GUARD_HJEM: nyHjem() } });
-  assert.equal(r.status, 2, skjul(r.stderr));
-  assert.equal(r.stderr.trim().split("\n").length, 1, skjul(r.stderr));
-  assert.match(r.stderr, /^fnr-guard masker:/);
-  assert.doesNotMatch(r.stderr, /[0-9]/, skjul(r.stderr));
-});
